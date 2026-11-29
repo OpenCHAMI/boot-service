@@ -79,8 +79,13 @@ func NewIntegrationServiceWithClient(hsmClient *HSMClient, config IntegrationCon
 }
 
 // SyncNodesFromHSM synchronizes node data from HSM to the boot service
+//
+// A sync reads HSM afresh rather than from the client cache: the cache expiry
+// and the sync interval are both 5 minutes by default, so a cached result would
+// otherwise be reused by the next sync and a new node would wait two intervals.
 func (s *IntegrationService) SyncNodesFromHSM(ctx context.Context) error {
 	s.logger.Printf("Starting HSM node synchronization")
+	s.hsmClient.ClearCache()
 
 	// Get components from HSM
 	components, err := s.hsmClient.GetComponents(ctx)
