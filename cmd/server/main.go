@@ -349,7 +349,7 @@ func newRouter(config Config, features *generatedFeatureSet, boot *bootRoutes) c
 	// Add all middleware first, before any routes
 	r.Use(middleware.RequestID)
 	r.Use(middleware.RealIP)
-	r.Use(middleware.Logger)
+	r.Use(skipHealthLogging)
 	r.Use(middleware.Recoverer)
 	// Generated chi routes are registered with trailing slashes, while existing
 	// clients use slashless resource paths. RedirectSlashes preserves that
@@ -388,6 +388,18 @@ func newMetricsHandler(features *generatedFeatureSet) http.Handler {
 	r := chi.NewRouter()
 	features.RegisterPublicRoutes(r)
 	return r
+}
+
+// Disable /health logging
+func skipHealthLogging(next http.Handler) http.Handler {
+	loggedHandler := middleware.Logger(next)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/health" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		loggedHandler.ServeHTTP(w, r)
+	})
 }
 
 func validateConfig(config Config) error {
