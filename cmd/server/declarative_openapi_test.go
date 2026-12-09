@@ -17,6 +17,10 @@ func TestDeclarativeOpenAPIAdvertisesOnlyAvailableOperations(t *testing.T) {
 	if named.Put.Extensions["x-required-scope"] != "promote:boot" {
 		t.Fatalf("wrong named apply scope: %v", named.Put.Extensions)
 	}
+	byUID := spec.Paths.Value("/bootassignments/{uid}")
+	if named.Put.Responses.Value("201") == nil || byUID.Put.Responses.Value("201") != nil {
+		t.Fatal("only named assignment PUT supports creating a resource")
+	}
 	for _, path := range []string{"/bootassignments/{uid}/status", "/bootconfigs/{name}/status"} {
 		status := spec.Paths.Value(path)
 		if status == nil || status.Put == nil || status.Patch == nil || status.Put.Responses.Value("412") == nil || status.Put.Extensions["x-required-scope"] != "promote:boot" {

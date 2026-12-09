@@ -4,6 +4,8 @@
 package main
 
 import (
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/getkin/kin-openapi/openapi3"
@@ -18,6 +20,12 @@ func registerDeclarativeOpenAPI(spec *openapi3.T) {
 			}
 			copy := *source
 			copy.OperationID = id
+			copy.Extensions = maps.Clone(source.Extensions)
+			copy.Parameters = slices.Clone(source.Parameters)
+			copy.Responses = openapi3.NewResponsesWithCapacity(source.Responses.Len())
+			for code, response := range source.Responses.Map() {
+				copy.Responses.Set(code, response)
+			}
 			return &copy
 		}
 		spec.Paths.Set("/bootassignments/by-name/{name}", &openapi3.PathItem{
