@@ -1,8 +1,12 @@
 # SPDX-FileCopyrightText: © 2025 OpenCHAMI a Series of LF Projects, LLC
 #
 # SPDX-License-Identifier: MIT
+FROM alpine:3
 
-FROM gcr.io/distroless/static-debian12:nonroot
+RUN set -ex \
+    && apk update \
+    && rm -rf /var/cache/apk/*  \
+    && rm -rf /tmp/*
 
 WORKDIR /app
 
@@ -11,7 +15,8 @@ ARG TARGETPLATFORM
 # With GoReleaser dockers_v2, binaries are available under $TARGETPLATFORM/.
 COPY $TARGETPLATFORM/boot-server /usr/local/bin/boot-server
 
-USER nonroot:nonroot
+# nonroot of previous gcr.io/distroless/static-debian12
+USER 65532:65532
 EXPOSE 8080 9090
 
 # Distroless runtime image: rely on external probes against /health rather than
