@@ -6,7 +6,6 @@ name: Codegen Check
 
 on:
   pull_request:
-    branches: [main]
     paths:
       - "apis/**"
       - "apis.yaml"
@@ -23,9 +22,12 @@ on:
   workflow_dispatch:
     inputs:
       fabrica_ref:
-        description: 'Fabrica ref (branch, tag, commit) to use for code generation'
+        description: 'Fabrica module version, branch, tag or commit for this run'
         required: false
         default: ''
+
+permissions:
+  contents: read
 
 jobs:
   codegen-drift:
@@ -34,35 +36,23 @@ jobs:
       - name: Checkout repo
         uses: actions/checkout@v7.0.1
         with:
-          ref: ${{ github.head_ref }}
+          persist-credentials: false
 
       - name: Set up Go
         uses: actions/setup-go@v7.0.0
         with:
           go-version-file: go.mod
 
-      - name: Determine Fabrica Ref
-        id: fabrica_ref
-        run: |
-          if [ -n "${{ github.event.inputs.fabrica_ref }}" ]; then
-            ref="${{ github.event.inputs.fabrica_ref }}"
-          else
-            ref="$(awk '/github.com\/openchami\/fabrica[[:space:]]+v/ {print $2; exit}' go.mod)"
-          fi
-          echo "fabrica ref is: ${ref}"
-          echo "ref=${ref}" >> $GITHUB_OUTPUT
-
-      - name: Checkout Fabrica
-        uses: actions/checkout@v7.0.1
-        with:
-          repository: openchami/fabrica
-          ref: ${{ steps.fabrica_ref.outputs.ref }}
-          path: "${{ github.workspace }}/fabrica"
-
-      - name: Build Fabrica
-        run: |
-          cd "${{ github.workspace }}/fabrica"
-          make build
-
       - name: Verify generated code is committed
-        run: make LOCAL_FABRICA='${{ github.workspace }}/fabrica' generate-check
+        env:
+          FABRICA_REF: ${{ inputs.fabrica_ref }}
+        run: |
+          if [ -z "$FABRICA_REF" ]; then
+            make generate-check
+          else
+            version="$(go list -m -f '{{.Version}}' "github.com/openchami/fabrica@$FABRICA_REF")"
+            case "$version" in
+              ''|*[!a-zA-Z0-9.+-]*) exit 1 ;;
+            esac
+            make FABRICA_VERSION="$version" generate-check
+          fi
