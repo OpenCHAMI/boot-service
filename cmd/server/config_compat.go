@@ -93,14 +93,13 @@ func exportJWKSURL(v *viper.Viper) error {
 	return nil
 }
 
-// rejectUnenforcedAuthSettings refuses settings the generated authentication
-// accepts as flags but never reads. Running with an issuer or audience that is
-// silently not checked would be weaker than the operator configured.
-func rejectUnenforcedAuthSettings(v *viper.Viper, config Config) error {
+// rejectUnsupportedAuthSettings refuses flags outside the server's supported
+// authentication mode.
+func rejectUnsupportedAuthSettings(v *viper.Viper, config Config) error {
 	if !config.AuthEnabled {
 		return nil
 	}
-	for _, key := range []string{"auth_non_enforcing", "jwt_public_key", "jwt_issuer", "jwt_audience"} {
+	for _, key := range []string{"auth_non_enforcing", "jwt_public_key"} {
 		if v.IsSet(key) {
 			return fmt.Errorf("%s is not supported by the generated authentication; remove it", key)
 		}

@@ -63,6 +63,8 @@ environment variables.
 | --- | --- | --- |
 | `auth_enabled` | `false` | Requires a valid JWT on the resource and boot parameter APIs and enables HSM service-token exchange. |
 | `jwks_url` | `""` | JWKS URL used to validate JWTs. `TOKENSMITH_JWKS_URL` takes precedence. |
+| `jwt_issuer` | `"https://tokensmith.example.com"` | Expected issuer in tokens presented to boot-service. Set together with `jwt_audience`. |
+| `jwt_audience` | `"boot-service"` | Expected audience in tokens presented to boot-service. Set together with `jwt_issuer`. |
 | `enable_legacy_api` | `true` | Controls availability of legacy BSS-compatible endpoints at `/boot/v1/*`. When `false`, only modern endpoints at root paths are available. |
 | `enable_metrics` | `false` | Starts the dedicated metrics listener. `/metrics` on the main listener does not depend on it. |
 | `metrics_port` | `9090` | Port used for the dedicated metrics listener when `enable_metrics` is `true`. |
@@ -110,7 +112,12 @@ With `auth_enabled: true`, the server:
 
 - requires a valid JWT on the resource and boot parameter APIs
 - refuses to start without `tokensmith_url` and a JWKS URL
+- checks inbound token targeting when both `jwt_issuer` and `jwt_audience` are set
 - enables HSM service-token exchange, which needs a bootstrap token when `hsm_url` and `tokensmith_url` are both set
+
+Set both inbound targeting fields on deployments sharing a signing issuer with
+other services. Auth-enabled configurations with neither setting log a startup
+warning and retain signing-key and lifetime verification.
 
 If `auth_enabled: false`, `tokensmith_url` is ignored for HSM integration.
 
@@ -220,7 +227,8 @@ The current startup validation fails when:
 - `port` is outside the valid TCP range
 - `auth_enabled: true` but `tokensmith_url` is empty
 - `auth_enabled: true` but no JWKS URL is set
-- `auth_enabled: true` with `jwt_issuer`, `jwt_audience`, `jwt_public_key`, or `auth_non_enforcing`, which the generated authentication does not read
+- `auth_enabled: true` with only one of `jwt_issuer` and `jwt_audience`
+- `auth_enabled: true` with the unsupported `jwt_public_key`, `auth_non_enforcing`, or `TOKENSMITH_AUTHZ_MODE=enforce` settings
 - `tokensmith_refresh_skew_sec` is negative
 - `auth_enabled: true`, `hsm_url` is set, `tokensmith_url` is set, and no bootstrap token is available
 

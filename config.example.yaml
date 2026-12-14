@@ -143,6 +143,14 @@ tokensmith_refresh_skew_sec: 120
 # Env var: BOOT_SERVICE_JWKS_URL
 #jwks_url: ""
 
+# Inbound JWT issuer and audience. Set both to match the claims in tokens
+# issued for this boot-service API.
+#
+# Flags:    --jwt-issuer, --jwt-audience
+# Env vars: BOOT_SERVICE_JWT_ISSUER, BOOT_SERVICE_JWT_AUDIENCE
+#jwt_issuer: "https://tokensmith.example.com"
+#jwt_audience: "boot-service"
+
 # -------------------------------------------------------------------------
 # Hardware State Manager (HSM) Configuration
 # -------------------------------------------------------------------------

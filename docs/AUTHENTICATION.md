@@ -73,27 +73,26 @@ server enforces JWTs with Fabrica's generated TokenSmith middleware, not
 Requests the service makes to its own resource API run in process, so boot
 scripts and HSM sync keep working without a token.
 
-### What Is and Is Not Checked
+### Signing keys and token targeting
 
-The generated middleware verifies the signature against the JWKS, and checks
-token lifetime and that TokenSmith's required claims are present.
+The generated middleware verifies the signature against the JWKS and checks
+token lifetime and required TokenSmith claims. The protected router also checks
+the verified issuer and audience when both `jwt_issuer` and `jwt_audience` are
+configured. Both values require exact matches. A token with an audience list is
+accepted if it includes the configured audience.
 
-**It does not check who a token was issued for or by.** Any token signed by a key
-in the JWKS is accepted, including one minted for a different service. Treat
-`auth_enabled` as proof that a token came from your TokenSmith, not as access
-control between services.
-
-The generated `jwt_issuer`, `jwt_audience`, `jwt_public_key`, and
-`auth_non_enforcing` settings are not read, so the server refuses to start with
-them while authentication is enabled rather than appear to apply them.
+Set both targeting values for deployed API clients. When both fields are empty,
+the service logs a startup warning and continues to verify signature, lifetime,
+and required claims. That mode accepts otherwise-valid tokens signed by the
+configured keys regardless of their issuer or audience. Startup rejects a
+partially configured target or the unsupported `jwt_public_key` and
+`auth_non_enforcing` settings while auth is enabled.
 
 ### Authorization
 
-`TOKENSMITH_AUTHZ_MODE` defaults to `off`. **Leave it off:** the generated
-authentication does not pass token roles to AuthZ, so `enforce` denies every
-token whatever `authz/policy.csv` says. Boot scripts are unaffected, because they
-bypass AuthZ. The policy already grants `/bootparameters` to the same roles as
-`/bootconfigurations`, ready for when roles are passed through.
+`TOKENSMITH_AUTHZ_MODE` defaults to `off`. `shadow` runs the generated policy
+for audit only. The server rejects `enforce` at startup because the generated
+principal has no token roles. Boot scripts stay public.
 
 ## Runtime Configuration Inputs
 
@@ -102,6 +101,8 @@ For the current server binary, the live top-level auth-related inputs are:
 ```yaml
 auth_enabled: false
 jwks_url: ""
+jwt_issuer: ""
+jwt_audience: ""
 tokensmith_url: ""
 tokensmith_target_service: "hsm"
 tokensmith_bootstrap_policy_scopes_hint: ""
@@ -112,12 +113,13 @@ tokensmith_refresh_skew_sec: 120
 Standardized environment variables:
 
 - `TOKENSMITH_JWKS_URL`: JWKS URL used to validate JWTs; takes precedence over `jwks_url`
+- `BOOT_SERVICE_JWT_ISSUER` and `BOOT_SERVICE_JWT_AUDIENCE`: inbound token targeting, also available as `--jwt-issuer` and `--jwt-audience`
 - `TOKENSMITH_URL`: base TokenSmith URL, required when `auth_enabled` is true, for example `http://localhost:8080`
 - `TOKENSMITH_BOOTSTRAP_TOKEN`: bootstrap JWT exchanged for short-lived HSM service tokens
 - `TOKENSMITH_TARGET_SERVICE`: target service name requested from TokenSmith, typically `hsm`
 - `TOKENSMITH_BOOTSTRAP_POLICY_SCOPES_HINT`: optional scope hint used in diagnostics, for example `hsm:read`
 - `TOKENSMITH_REFRESH_SKEW_SEC`: refresh skew in seconds before a cached service token is treated as stale
-- `TOKENSMITH_AUTHZ_MODE`: `off`, `shadow`, or `enforce`; see [Authorization](#authorization)
+- `TOKENSMITH_AUTHZ_MODE`: `off` or `shadow`; see [Authorization](#authorization)
 
 `enable_auth` is a deprecated alias for `auth_enabled`. It used to affect only
 startup validation and HSM service-token exchange, and now also enforces JWTs.

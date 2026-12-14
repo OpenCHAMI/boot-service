@@ -45,6 +45,10 @@ type Config struct {
 	// Storage and authentication settings selected by .fabrica.yaml.
 	GeneratedFeatureConfig `mapstructure:",squash"`
 
+	// Inbound JWT targeting for protected boot-service routes.
+	JWTIssuer   string `mapstructure:"jwt_issuer"`
+	JWTAudience string `mapstructure:"jwt_audience"`
+
 	// Feature Flags
 	EnableLegacyAPI bool `mapstructure:"enable_legacy_api"`
 
@@ -209,7 +213,7 @@ func initConfig() {
 	if err := validateConfig(*config); err != nil {
 		log.Fatalf("invalid configuration: %v", err)
 	}
-	if err := rejectUnenforcedAuthSettings(viper.GetViper(), *config); err != nil {
+	if err := rejectUnsupportedAuthSettings(viper.GetViper(), *config); err != nil {
 		log.Fatalf("invalid configuration: %v", err)
 	}
 }
@@ -236,7 +240,7 @@ func runServe(cmd *cobra.Command, args []string) error { //nolint:revive
 		config.AuthEnabled, config.HSMURL != "", config.EnableMetrics, config.EnableLegacyAPI)
 
 	// Initialize storage, metrics, and authentication selected by .fabrica.yaml.
-	features, err := loadGeneratedFeatures(cmd.Context(), config)
+	features, err := loadServerFeatures(cmd.Context(), config)
 	if err != nil {
 		return err
 	}
@@ -374,6 +378,9 @@ func newRouter(config Config, features *generatedFeatureSet, boot *bootRoutes) c
 
 	r.Group(func(protected chi.Router) {
 		features.UseProtected(protected)
+		if config.AuthEnabled && config.JWTIssuer != "" && config.JWTAudience != "" {
+			protected.Use(requireTokenTarget(config.JWTIssuer, config.JWTAudience))
+		}
 		RegisterGeneratedRoutes(protected)
 		boot.registerProtected(protected)
 	})

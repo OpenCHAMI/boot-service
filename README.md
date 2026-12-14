@@ -168,7 +168,7 @@ See `docs/PROFILES.md` for the full model and examples.
 
 ### Authentication and HSM Integration
 
-- `auth_enabled: true` requires a valid JWT on the resource and boot parameter APIs, and needs `tokensmith_url` and a JWKS URL to start; see `docs/AUTHENTICATION.md` for what it does not yet check
+- `auth_enabled: true` requires a valid JWT on protected APIs. Configure `tokensmith_url`, a JWKS URL, and the expected `jwt_issuer` and `jwt_audience`. See [Authentication](docs/AUTHENTICATION.md).
 - Boot scripts stay public because nodes request them before they can hold a token
 - Supplying `hsm_url` enables HSM-backed node lookups
 - If both `auth_enabled: true` and `tokensmith_url` are set, the server can exchange a bootstrap token for short-lived HSM service tokens

@@ -32,6 +32,8 @@ func newConfigForTest(t *testing.T, configYAML string, args ...string) (*viper.V
 		t.Fatal(err)
 	}
 	v.SetConfigType("yaml")
+	v.SetEnvPrefix("BOOT_SERVICE")
+	v.AutomaticEnv()
 	if err := v.ReadConfig(strings.NewReader(configYAML)); err != nil {
 		t.Fatal(err)
 	}
@@ -146,15 +148,30 @@ func TestJWKSURLExport(t *testing.T) {
 	}
 }
 
-func TestRejectUnenforcedAuthSettings(t *testing.T) {
-	for _, key := range []string{"auth_non_enforcing: true", "jwt_public_key: x", "jwt_issuer: x", "jwt_audience: x"} {
+func TestTokenTargetConfigurationSources(t *testing.T) {
+	t.Setenv("BOOT_SERVICE_JWT_ISSUER", "issuer-from-env")
+	t.Setenv("BOOT_SERVICE_JWT_AUDIENCE", "")
+	_, cfg := newConfigForTest(t, "jwt_issuer: issuer-from-yaml\njwt_audience: audience-from-yaml")
+	if cfg.JWTIssuer != "issuer-from-env" || cfg.JWTAudience != "audience-from-yaml" {
+		t.Fatalf("target = %q / %q, want the issuer from env and audience from YAML", cfg.JWTIssuer, cfg.JWTAudience)
+	}
+
+	t.Setenv("BOOT_SERVICE_JWT_AUDIENCE", "audience-from-env")
+	_, cfg = newConfigForTest(t, "", "--jwt-issuer=issuer-from-flag")
+	if cfg.JWTIssuer != "issuer-from-flag" || cfg.JWTAudience != "audience-from-env" {
+		t.Fatalf("target = %q / %q, want the issuer from flag and audience from env", cfg.JWTIssuer, cfg.JWTAudience)
+	}
+}
+
+func TestRejectUnsupportedAuthSettings(t *testing.T) {
+	for _, key := range []string{"auth_non_enforcing: true", "jwt_public_key: x"} {
 		t.Run(key, func(t *testing.T) {
 			v, cfg := newConfigForTest(t, key+"\nauth_enabled: true")
-			if err := rejectUnenforcedAuthSettings(v, *cfg); err == nil {
+			if err := rejectUnsupportedAuthSettings(v, *cfg); err == nil {
 				t.Fatal("expected an error while authentication is enabled")
 			}
 			v, cfg = newConfigForTest(t, key)
-			if err := rejectUnenforcedAuthSettings(v, *cfg); err != nil {
+			if err := rejectUnsupportedAuthSettings(v, *cfg); err != nil {
 				t.Fatalf("settings are harmless while authentication is off: %v", err)
 			}
 		})
