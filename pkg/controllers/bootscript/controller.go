@@ -7,6 +7,7 @@ package bootscript
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"sort"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	apiv1 "github.com/openchami/boot-service/apis/boot.openchami.io/v1"
+	"github.com/openchami/boot-service/internal/nodeinventory"
 	"github.com/openchami/boot-service/pkg/client"
 	"github.com/openchami/boot-service/pkg/validation"
 )
@@ -61,23 +63,29 @@ type configCandidate struct {
 	score  int
 }
 
+var errNodeNotFound = errors.New("node not found")
+
 // GenerateBootScript generates an iPXE boot script for a node
 func (c *BootScriptController) GenerateBootScript(ctx context.Context, identifier, profile string) (string, error) {
 	c.logger.Printf("Generating boot script for identifier: %s", identifier)
 
 	// Check cache first
 	cacheKey := c.generateCacheKey(identifier, profile)
-	if cached, found := c.cache.Get(cacheKey); found {
+	cached, found, epoch := c.cache.get(cacheKey)
+	if found {
 		c.logger.Printf("Cache hit for identifier: %s", identifier)
 		return cached, nil
 	}
 
 	// Parse and resolve node identifier
 	nodeID := c.parseNodeIdentifier(identifier)
-	node, err := c.resolveNode(ctx, nodeID)
-	if err != nil && c.missProvider != nil {
-		if found, missErr := c.missProvider.ResolveNodeByIdentifier(ctx, identifier); missErr == nil {
-			node, err = found, nil
+	node, withdrawn, err := c.resolveNode(ctx, nodeID)
+	stored := err == nil
+	if errors.Is(err, errNodeNotFound) && c.missProvider != nil {
+		if candidate, missErr := c.missProvider.ResolveNodeByIdentifier(ctx, identifier); missErr == nil {
+			if _, suppressed := withdrawn[candidate.Spec.XName]; !suppressed {
+				node, err = candidate, nil
+			}
 		} else {
 			c.logger.Printf("Lookup after node resolution miss for %s: %v", identifier, missErr)
 		}
@@ -100,13 +108,16 @@ func (c *BootScriptController) GenerateBootScript(ctx context.Context, identifie
 		return c.generateErrorScript(fmt.Sprintf("Script generation failed: %v", err)), nil
 	}
 
-	// Cache the result
+	// A result from the live HSM fallback has no stored record for a later
+	// sync to withdraw. Check the provider again on the next request.
 	configName := ""
 	if config != nil {
 		configName = config.Metadata.Name
 	}
-	cacheKey = c.generateCacheKey(identifier, configName)
-	c.cache.Set(cacheKey, script, node.Spec.XName, configName)
+	if stored {
+		cacheKey = c.generateCacheKey(identifier, configName)
+		c.cache.setIfCurrent(epoch, cacheKey, script, node.Spec.XName, configName)
+	}
 
 	c.logger.Printf("Generated boot script for node %s using config %s", node.Spec.XName, configName)
 	return script, nil
@@ -133,33 +144,39 @@ func (c *BootScriptController) parseNodeIdentifier(identifier string) NodeIdenti
 }
 
 // resolveNode finds a node based on the identifier
-func (c *BootScriptController) resolveNode(ctx context.Context, identifier NodeIdentifier) (*apiv1.Node, error) {
+func (c *BootScriptController) resolveNode(ctx context.Context, identifier NodeIdentifier) (*apiv1.Node, map[string]struct{}, error) {
 	// Get all nodes
 	nodes, err := c.client.GetNodes(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("getting nodes: %w", err)
+		return nil, nil, fmt.Errorf("getting nodes: %w", err)
 	}
 
 	// Search for matching node
+	var withdrawn map[string]struct{}
 	for _, nodeItem := range nodes {
+		if nodeinventory.Withdrawn(&nodeItem) {
+			if withdrawn == nil {
+				withdrawn = make(map[string]struct{})
+			}
+			withdrawn[nodeItem.Spec.XName] = struct{}{}
+			continue
+		}
+		var match bool
 		switch identifier.Type {
 		case IdentifierXName:
-			if nodeItem.Spec.XName == identifier.Value {
-				return &nodeItem, nil
-			}
+			match = nodeItem.Spec.XName == identifier.Value
 		case IdentifierNID:
 			nid, _ := strconv.Atoi(identifier.Value)
-			if int(nodeItem.Spec.NID) == nid {
-				return &nodeItem, nil
-			}
+			match = int(nodeItem.Spec.NID) == nid
 		case IdentifierMAC:
-			if strings.EqualFold(nodeItem.Spec.BootMAC, identifier.Value) {
-				return &nodeItem, nil
-			}
+			match = strings.EqualFold(nodeItem.Spec.BootMAC, identifier.Value)
+		}
+		if match {
+			return &nodeItem, nil, nil
 		}
 	}
 
-	return nil, fmt.Errorf("node not found for identifier %s", identifier.Value)
+	return nil, withdrawn, fmt.Errorf("%w for identifier %s", errNodeNotFound, identifier.Value)
 }
 
 // findBootConfiguration finds the best matching configuration for a node

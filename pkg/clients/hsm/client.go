@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"net/url"
@@ -250,6 +251,11 @@ func (c *HSMClient) GetComponents(ctx context.Context) ([]HSMComponent, error) {
 		return data.([]HSMComponent), nil
 	}
 
+	return c.fetchComponentInventory(ctx)
+}
+
+// fetchComponentInventory performs an unfiltered, uncached inventory read.
+func (c *HSMClient) fetchComponentInventory(ctx context.Context) ([]HSMComponent, error) {
 	url := fmt.Sprintf("%s/hsm/v2/State/Components", c.config.BaseURL)
 
 	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
@@ -271,9 +277,21 @@ func (c *HSMClient) GetComponents(ctx context.Context) ([]HSMComponent, error) {
 		return nil, fmt.Errorf("HSM returned status %d", resp.StatusCode)
 	}
 
+	// SMD's unfiltered endpoint returns a single ComponentArray. A response
+	// advertising pagination or a range cannot establish that a node is absent.
+	if resp.Header.Get("Link") != "" || resp.Header.Get("Content-Range") != "" {
+		return nil, fmt.Errorf("HSM returned a partial component inventory")
+	}
 	var hsmResp HSMResponse
-	if err := json.NewDecoder(resp.Body).Decode(&hsmResp); err != nil {
+	decoder := json.NewDecoder(resp.Body)
+	if err := decoder.Decode(&hsmResp); err != nil {
 		return nil, fmt.Errorf("failed to decode HSM response: %w", err)
+	}
+	if hsmResp.Components == nil {
+		return nil, fmt.Errorf("HSM response lacks a Components array")
+	}
+	if err := decoder.Decode(new(json.RawMessage)); err != io.EOF {
+		return nil, fmt.Errorf("HSM response contains invalid data after the Components array")
 	}
 
 	// Cache the result

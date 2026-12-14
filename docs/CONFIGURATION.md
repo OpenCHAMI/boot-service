@@ -92,6 +92,20 @@ When `enable_legacy_api` is `true`:
 | `hsm_sync_enabled` | `true` | Turns the optional background HSM sync loop on or off. |
 | `hsm_sync_interval` | `5` | Background HSM sync interval in minutes. |
 
+#### Decommissioning SMD-managed nodes
+
+Boot-service records SMD provenance when the inventory sync creates a node.
+When an unfiltered inventory omits a node and the same SMD confirms its xname
+is absent, boot-service retains the record and excludes it from boot delivery.
+This state survives restart. If the node returns as a compute or application
+node, the next successful sync restores boot delivery with the original UID.
+
+Existing unmarked records remain eligible for boot, including records from
+before this change. The Node API exposes the `boot.openchami.io/smd-source`
+and `boot.openchami.io/smd-inventory-state` annotations for managed records.
+Before removing a preexisting record, confirm that the xname belonged to SMD
+and that no operator manages the record separately. Find its UID via
+`GET /nodes` and remove it with the authenticated `DELETE /nodes/{uid}` endpoint.
 Optional bootstrap token input:
 
 ```yaml
