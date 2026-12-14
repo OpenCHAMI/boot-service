@@ -60,16 +60,25 @@ ifneq ($(strip $(LOCAL_FABRICA)),)
 endif
 	$(FABRICA_ENV) $(FABRICA_CMD) generate $(FABRICA_SOURCE_ARG) $(FABRICA_FORCE_FLAG)
 
-generate-check: ## Fail if generated files are out of sync (requires clean git tree)
-	@if ! git diff --quiet || ! git diff --cached --quiet; then \
+# Fabrica emits named generated files in these source trees and can scaffold
+# the server and client entry points when they are absent.
+untracked_generated = git ls-files --others --exclude-standard -- \
+	':(glob)apis/**/*_generated.*' ':(glob)cmd/**/*_generated.*' \
+	':(glob)internal/**/*_generated.*' ':(glob)pkg/**/*_generated.*' \
+	cmd/client/main.go cmd/server/main.go
+
+generate-check: ## Fail if generated files are out of sync
+	@untracked="$$($(untracked_generated))" || exit $$?; \
+	if ! git diff --quiet || ! git diff --cached --quiet || [ -n "$$untracked" ]; then \
 		echo "Working tree must be clean before running generate-check"; \
 		git --no-pager status --short; \
 		exit 1; \
 	fi
 	$(MAKE) generate LOCAL_FABRICA="$(LOCAL_FABRICA)"
-	@if ! git diff --quiet || ! git diff --cached --quiet; then \
+	@untracked="$$($(untracked_generated))" || exit $$?; \
+	if ! git diff --quiet || ! git diff --cached --quiet || [ -n "$$untracked" ]; then \
 		echo "Generated files are out of sync. Run 'make generate' and commit the results."; \
-		git --no-pager diff --stat; \
+		git --no-pager status --short; \
 		exit 1; \
 	fi
 
