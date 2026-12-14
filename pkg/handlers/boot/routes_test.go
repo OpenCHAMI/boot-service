@@ -52,7 +52,7 @@ func TestRouteVisibility(t *testing.T) {
 		{
 			name:     "legacy protected",
 			register: handler.RegisterLegacyProtectedRoutes,
-			want:     []string{"DELETE /boot/v1/bootparameters", "GET /boot/v1/bootparameters", "POST /boot/v1/bootparameters", "PUT /boot/v1/bootparameters"},
+			want:     []string{"DELETE /boot/v1/bootparameters", "GET /boot/v1/bootparameters", "PATCH /boot/v1/bootparameters", "POST /boot/v1/bootparameters", "PUT /boot/v1/bootparameters"},
 		},
 	}
 	for _, tc := range tests {
