@@ -60,12 +60,15 @@ ifneq ($(strip $(LOCAL_FABRICA)),)
 endif
 	$(FABRICA_ENV) $(FABRICA_CMD) generate $(FABRICA_SOURCE_ARG) $(FABRICA_FORCE_FLAG)
 
-# Fabrica emits named generated files in these source trees and can scaffold
-# the server and client entry points when they are absent.
+# Fabrica also writes fixed paths and an Ent tree whose files may lack both
+# the generated suffix and a Fabrica header.
 untracked_generated = git ls-files --others --exclude-standard -- \
 	':(glob)apis/**/*_generated.*' ':(glob)cmd/**/*_generated.*' \
 	':(glob)internal/**/*_generated.*' ':(glob)pkg/**/*_generated.*' \
-	cmd/client/main.go cmd/server/main.go
+	cmd/client/main.go cmd/server/main.go \
+	':(glob)internal/storage/ent/**' internal/storage/ent_adapter.go \
+	':(glob)internal/storage/ent_adapter_*.go' internal/storage/generate.go \
+	cmd/server/export.go cmd/server/import.go
 
 generate-check: ## Fail if generated files are out of sync
 	@untracked="$$($(untracked_generated))" || exit $$?; \
