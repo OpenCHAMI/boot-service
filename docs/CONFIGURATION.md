@@ -91,8 +91,33 @@ When `enable_legacy_api` is `true`:
 | `tokensmith_bootstrap_policy_scopes_hint` | `"hsm:read"` | Optional comma-separated scope hint used for diagnostics during bootstrap exchange. |
 | `tokensmith_refresh_skew_sec` | `120` | Number of seconds before expiry that cached service tokens should be treated as stale. |
 | `hsm_url` | `"http://localhost:27779"` | Enables HSM-backed node resolution when set. |
+| `hsm_source_id` | `"site-a-smd"` | Stable identity of the SMD inventory. Set it to enable automatic node withdrawal. Defaults to empty. |
+| `hsm_adopt_node_uids` | `[]` | Optional list of existing unmarked Node UIDs reviewed for adoption into that inventory. Requires a source ID and enabled HSM sync. |
 | `hsm_sync_enabled` | `true` | Turns the optional background HSM sync loop on or off. |
 | `hsm_sync_interval` | `5` | Background HSM sync interval in minutes. |
+
+#### Decommissioning SMD-managed nodes
+
+Set a site-specific `hsm_source_id` before enabling automatic withdrawal.
+Keep the same ID when moving the same SMD inventory to a different URL. Use a
+different ID for a different inventory. Inventory sync and boot lookups
+continue when the ID is empty. Automatic withdrawal is disabled in that mode.
+
+The sync marks newly created nodes with that ID. When an unfiltered inventory
+omits a managed node and an exact lookup confirms its xname is absent,
+boot-service retains the record and excludes it from boot delivery. This state
+survives restart. A returning compute or application node becomes eligible
+again on the next successful sync, with the original UID.
+
+Nodes created before provenance tracking remain eligible until explicitly
+adopted. Look up their resource UIDs with `GET /nodes`. After confirming each
+record belonged to this SMD and has no separate operator ownership, list its UID
+under `hsm_adopt_node_uids`. The sync adopts only those unmarked records. It
+can also adopt an already missing record and withdraw it once SMD confirms the
+absence. A record marked for a different SMD is skipped. Confirm adoption by
+checking its `boot.openchami.io/smd-source` and
+`boot.openchami.io/smd-inventory-state` annotations, then remove its UID from
+the adoption list. The persisted annotations carry ownership forward.
 
 Optional bootstrap token input:
 

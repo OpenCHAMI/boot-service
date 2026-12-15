@@ -7,31 +7,43 @@ package hsm
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
+	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	v1 "github.com/openchami/boot-service/apis/boot.openchami.io/v1"
+	"github.com/openchami/boot-service/internal/nodeinventory"
 	"github.com/openchami/boot-service/pkg/client"
 	"github.com/openchami/boot-service/pkg/validation"
 )
 
 // IntegrationService provides HSM integration for the boot service
 type IntegrationService struct {
-	hsmClient    *HSMClient
-	bootClient   client.Client
-	logger       *log.Logger
-	syncEnabled  bool
-	syncInterval time.Duration
+	hsmClient      *HSMClient
+	bootClient     client.Client
+	logger         *log.Logger
+	syncEnabled    bool
+	syncInterval   time.Duration
+	syncMu         sync.Mutex
+	invalidateNode func(string)
+	sourceID       string
+	adoptNodeUIDs  map[string]struct{}
 }
 
 // IntegrationConfig holds configuration for HSM integration
 type IntegrationConfig struct {
-	HSMConfig    HSMConfig     `json:"hsm"`
-	SyncEnabled  bool          `json:"syncEnabled"`
-	SyncInterval time.Duration `json:"syncInterval"`
+	HSMConfig     HSMConfig     `json:"hsm"`
+	SyncEnabled   bool          `json:"syncEnabled"`
+	SyncInterval  time.Duration `json:"syncInterval"`
+	SourceID      string        `json:"sourceId"`
+	AdoptNodeUIDs []string      `json:"adoptNodeUIDs"`
+	// InvalidateNode lets the bootscript controller withdraw cached scripts.
+	InvalidateNode func(string) `json:"-"`
 }
 
 // DefaultIntegrationConfig returns default integration configuration
@@ -54,13 +66,7 @@ func NewIntegrationService(config IntegrationConfig, bootClient client.Client, l
 		return nil, err
 	}
 
-	return &IntegrationService{
-		hsmClient:    hsmClient,
-		bootClient:   bootClient,
-		logger:       logger,
-		syncEnabled:  config.SyncEnabled,
-		syncInterval: config.SyncInterval,
-	}, nil
+	return NewIntegrationServiceWithClient(hsmClient, config, bootClient, logger)
 }
 
 func NewIntegrationServiceWithClient(hsmClient *HSMClient, config IntegrationConfig, bootClient client.Client, logger *log.Logger) (*IntegrationService, error) {
@@ -71,13 +77,28 @@ func NewIntegrationServiceWithClient(hsmClient *HSMClient, config IntegrationCon
 	if hsmClient == nil {
 		return nil, fmt.Errorf("hsm client is required")
 	}
+	sourceID := strings.TrimSpace(config.SourceID)
+	if sourceID == "" && len(config.AdoptNodeUIDs) > 0 {
+		return nil, fmt.Errorf("adopting node UIDs requires a stable SMD source ID")
+	}
+	adoptNodeUIDs := make(map[string]struct{}, len(config.AdoptNodeUIDs))
+	for _, raw := range config.AdoptNodeUIDs {
+		nodeUID := strings.TrimSpace(raw)
+		if nodeUID == "" {
+			return nil, fmt.Errorf("SMD adoption list contains an empty node UID")
+		}
+		adoptNodeUIDs[nodeUID] = struct{}{}
+	}
 
 	return &IntegrationService{
-		hsmClient:    hsmClient,
-		bootClient:   bootClient,
-		logger:       logger,
-		syncEnabled:  config.SyncEnabled,
-		syncInterval: config.SyncInterval,
+		hsmClient:      hsmClient,
+		bootClient:     bootClient,
+		logger:         logger,
+		syncEnabled:    config.SyncEnabled,
+		syncInterval:   config.SyncInterval,
+		invalidateNode: config.InvalidateNode,
+		sourceID:       sourceID,
+		adoptNodeUIDs:  adoptNodeUIDs,
 	}, nil
 }
 
@@ -87,18 +108,29 @@ func NewIntegrationServiceWithClient(hsmClient *HSMClient, config IntegrationCon
 // and the sync interval are both 5 minutes by default, so a cached result would
 // otherwise be reused by the next sync and a new node would wait two intervals.
 func (s *IntegrationService) SyncNodesFromHSM(ctx context.Context) error {
+	s.syncMu.Lock()
+	defer s.syncMu.Unlock()
+
 	s.logger.Printf("Starting HSM node synchronization")
 	s.hsmClient.ClearCache()
 
 	// Get components from HSM
-	components, err := s.hsmClient.GetComponents(ctx)
+	components, err := s.hsmClient.fetchComponentInventory(ctx)
 	if err != nil {
 		return fmt.Errorf("failed to get components from HSM: %w", err)
 	}
 
 	// Filter for compute nodes
+	inventory := make(map[string]struct{}, len(components))
 	var computeNodes []HSMComponent
 	for _, comp := range components {
+		if strings.TrimSpace(comp.ID) == "" {
+			return fmt.Errorf("HSM inventory contains a component without an ID")
+		}
+		if _, found := inventory[comp.ID]; found {
+			return fmt.Errorf("HSM inventory contains duplicate component %s", comp.ID)
+		}
+		inventory[comp.ID] = struct{}{}
 		if isSyncedNode(comp) {
 			computeNodes = append(computeNodes, comp)
 		}
@@ -148,66 +180,121 @@ func (s *IntegrationService) SyncNodesFromHSM(ctx context.Context) error {
 	var created, updated, skipped int
 	for _, comp := range computeNodes {
 		groups := append([]string(nil), membershipMap[comp.ID].GroupLabels...)
-		err := s.syncNode(ctx, comp, macMap, groups, existingMap)
+		existing := existingMap[comp.ID]
+		changed, err := s.syncNode(ctx, comp, macMap, groups, existing)
 		if err != nil {
 			s.logger.Printf("Warning: Failed to sync node %s: %v", comp.ID, err)
 			continue
 		}
 
 		// Track what we did
-		if existing, exists := existingMap[comp.ID]; exists {
-			if s.needsUpdate(comp, macMap, groups, existing) {
-				updated++
-			} else {
-				skipped++
-			}
-		} else {
+		switch {
+		case !changed:
+			skipped++
+		case existing == nil:
 			created++
+		default:
+			updated++
 		}
 	}
 
-	s.logger.Printf("HSM sync complete: %d created, %d updated, %d skipped", created, updated, skipped)
-	return nil
+	withdrawn, err := s.withdrawMissingNodes(ctx, existingNodes, inventory)
+	s.logger.Printf("HSM sync complete: %d created, %d updated, %d skipped, %d withdrawn", created, updated, skipped, withdrawn)
+	return err
 }
 
-// syncNode synchronizes a single node from HSM
-func (s *IntegrationService) syncNode(ctx context.Context, comp HSMComponent, macMap map[string]string, groups []string, existingMap map[string]*v1.Node) error {
-	// Check if node already exists
-	existing, exists := existingMap[comp.ID]
+func (s *IntegrationService) canAdopt(node *v1.Node) bool {
+	_, selected := s.adoptNodeUIDs[node.Metadata.UID]
+	return s.sourceID != "" && selected && node.Metadata.Annotations[nodeinventory.SourceAnnotation] == ""
+}
 
-	// Create node spec from HSM data
+// syncNode reports whether the sync created or updated a node.
+func (s *IntegrationService) syncNode(ctx context.Context, comp HSMComponent, macMap map[string]string, groups []string, existing *v1.Node) (bool, error) {
 	nodeSpec := nodeSpecFromHSM(comp, macMap[comp.ID], groups)
 
-	if exists {
-		// Update existing node if needed
-		if s.needsUpdate(comp, macMap, groups, existing) {
-			updateReq := client.UpdateNodeRequest{
-				Spec: nodeSpec,
-			}
-
-			_, err := s.bootClient.UpdateNode(ctx, existing.Metadata.UID, updateReq)
-			if err != nil {
-				return fmt.Errorf("failed to update node %s: %w", comp.ID, err)
-			}
-
-			s.logger.Printf("Updated node %s from HSM", comp.ID)
-		}
-	} else {
-		// Create new node
-		createReq := client.CreateNodeRequest{
-			Spec: nodeSpec,
+	if existing == nil {
+		createReq := client.CreateNodeRequest{Spec: nodeSpec}
+		if s.sourceID != "" {
+			createReq.Annotations = s.inventoryAnnotations(nodeinventory.Present)
 		}
 		createReq.Metadata.Name = comp.ID
-
-		_, err := s.bootClient.CreateNode(ctx, createReq)
-		if err != nil {
-			return fmt.Errorf("failed to create node %s: %w", comp.ID, err)
+		if _, err := s.bootClient.CreateNode(ctx, createReq); err != nil {
+			return false, fmt.Errorf("failed to create node %s: %w", comp.ID, err)
 		}
-
 		s.logger.Printf("Created node %s from HSM", comp.ID)
+		return true, nil
 	}
 
-	return nil
+	owner := existing.Metadata.Annotations[nodeinventory.SourceAnnotation]
+	if owner != "" && owner != s.sourceID {
+		return false, nil
+	}
+	adopt := s.canAdopt(existing)
+	reactivate := nodeinventory.Withdrawn(existing)
+	if !adopt && !reactivate && !s.needsUpdate(comp, macMap, groups, existing) {
+		return false, nil
+	}
+	updateReq := client.UpdateNodeRequest{Spec: nodeSpec}
+	if adopt || reactivate {
+		updateReq.Annotations = s.inventoryAnnotations(nodeinventory.Present)
+	}
+	if err := s.bootClient.UpdateNodeFromSnapshot(ctx, existing, updateReq); err != nil {
+		return false, fmt.Errorf("failed to update node %s: %w", comp.ID, err)
+	}
+	s.logger.Printf("Updated node %s from HSM", comp.ID)
+	return true, nil
+}
+
+func (s *IntegrationService) inventoryAnnotations(state string) map[string]string {
+	return map[string]string{
+		nodeinventory.SourceAnnotation: s.sourceID,
+		nodeinventory.StateAnnotation:  state,
+	}
+}
+
+func (s *IntegrationService) withdrawMissingNodes(ctx context.Context, nodes []v1.Node, inventory map[string]struct{}) (int, error) {
+	if s.sourceID == "" {
+		return 0, nil
+	}
+	var missing []*v1.Node
+	for i := range nodes {
+		node := &nodes[i]
+		if nodeinventory.Withdrawn(node) ||
+			(node.Metadata.Annotations[nodeinventory.SourceAnnotation] != s.sourceID && !s.canAdopt(node)) {
+			continue
+		}
+		if _, present := inventory[node.Spec.XName]; present {
+			continue
+		}
+		// A direct lookup confirms that an omission from the bulk response
+		// actually represents a missing component.
+		var component HSMComponent
+		path := "/hsm/v2/State/Components/" + url.PathEscape(node.Spec.XName)
+		switch err := s.hsmClient.getUncached(ctx, path, &component); {
+		case err == nil:
+			return 0, fmt.Errorf("HSM inventory omitted existing node %s", node.Spec.XName)
+		case !errors.Is(err, ErrNotFound):
+			return 0, fmt.Errorf("confirming removal of SMD-owned node %s: %w", node.Spec.XName, err)
+		}
+		missing = append(missing, node)
+	}
+	var withdrawn int
+	var result error
+	for _, node := range missing {
+		req := client.UpdateNodeRequest{
+			Spec:        node.Spec,
+			Annotations: s.inventoryAnnotations(nodeinventory.Absent),
+		}
+		if err := s.bootClient.UpdateNodeFromSnapshot(ctx, node, req); err != nil {
+			result = errors.Join(result, fmt.Errorf("withdrawing SMD-owned node %s: %w", node.Spec.XName, err))
+			continue
+		}
+		if s.invalidateNode != nil {
+			s.invalidateNode(node.Spec.XName)
+		}
+		withdrawn++
+	}
+	return withdrawn, result
 }
 
 // isSyncedNode reports whether the sync keeps a node for an HSM component.
