@@ -3,11 +3,6 @@
 # SPDX-License-Identifier: MIT
 FROM alpine:3
 
-RUN set -ex \
-    && apk update \
-    && rm -rf /var/cache/apk/*  \
-    && rm -rf /tmp/*
-
 WORKDIR /app
 
 ARG TARGETPLATFORM
@@ -19,8 +14,7 @@ COPY $TARGETPLATFORM/boot-server /usr/local/bin/boot-server
 USER 65532:65532
 EXPOSE 8080 9090
 
-# Distroless runtime image: rely on external probes against /health rather than
-# an in-container Docker HEALTHCHECK, because shell HTTP clients are not present.
+# Deployments can probe /health from outside the container.
 
 ENTRYPOINT ["/usr/local/bin/boot-server"]
 CMD ["serve"]
