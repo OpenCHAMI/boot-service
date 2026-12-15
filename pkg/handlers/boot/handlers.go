@@ -155,8 +155,8 @@ func (h *Handler) GetBootParameters(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) CreateBootParameters(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
-	var req BootParametersRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	req, err := decodeLegacyBootParametersRequest(r.Body)
+	if err != nil {
 		h.writeError(w, http.StatusBadRequest, "Invalid request format", err.Error())
 		return
 	}
@@ -193,8 +193,8 @@ func (h *Handler) CreateBootParameters(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) UpdateBootParameters(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
-	var req BootParametersRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	req, err := decodeLegacyBootParametersRequest(r.Body)
+	if err != nil {
 		h.writeError(w, http.StatusBadRequest, "Invalid request format", err.Error())
 		return
 	}

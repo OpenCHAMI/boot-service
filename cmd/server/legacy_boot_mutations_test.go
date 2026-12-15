@@ -108,6 +108,61 @@ func TestLegacyBootParameterMutationWithBSSRequest(t *testing.T) {
 	assertConfig(unrelated, http.StatusNotFound)
 }
 
+func TestLegacyBootParameterWritesAcceptNumericNIDs(t *testing.T) {
+	issuer := newTestIssuer(t)
+	router := newServerRouterForTest(t, true, issuer.jwksURL)
+	token := issuer.valid(t)
+	const legacyPath = "/boot/v1/bootparameters"
+
+	for _, tc := range []struct {
+		name, selector string
+		wantNIDs       []string
+	}{
+		{name: "numeric NID", selector: `"nids":[77]`, wantNIDs: []string{"77"}},
+		{name: "string NID", selector: `"nids":["78"]`, wantNIDs: []string{"78"}},
+		{name: "host and MAC", selector: `"hosts":["x0c0s0b0n0"],"macs":["aa:bb:cc:dd:ee:ff"]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			created := requestForTest(router, http.MethodPost, legacyPath,
+				`{`+tc.selector+`,"kernel":"https://example.com/old"}`, token)
+			if created.Code != http.StatusCreated {
+				t.Fatalf("POST returned %d, want %d: %s", created.Code, http.StatusCreated, created.Body)
+			}
+			assertLegacyWriteResponse(t, created.Body.Bytes(), "https://example.com/old", tc.wantNIDs)
+
+			updated := requestForTest(router, http.MethodPut, legacyPath,
+				`{`+tc.selector+`,"kernel":"https://example.com/new"}`, token)
+			if updated.Code != http.StatusOK {
+				t.Fatalf("PUT returned %d, want %d: %s", updated.Code, http.StatusOK, updated.Body)
+			}
+			assertLegacyWriteResponse(t, updated.Body.Bytes(), "https://example.com/new", tc.wantNIDs)
+		})
+	}
+}
+
+func assertLegacyWriteResponse(t *testing.T, body []byte, wantKernel string, wantNIDs []string) {
+	t.Helper()
+	var response struct {
+		BootParameters []struct {
+			Kernel string   `json:"kernel"`
+			NIDs   []string `json:"nids"`
+		} `json:"boot-parameters"`
+	}
+	if err := json.Unmarshal(body, &response); err != nil {
+		t.Fatal(err)
+	}
+	if len(response.BootParameters) != 1 {
+		t.Fatalf("got %d boot parameters, want 1", len(response.BootParameters))
+	}
+	parameter := response.BootParameters[0]
+	if parameter.Kernel != wantKernel {
+		t.Errorf("kernel = %q, want %q", parameter.Kernel, wantKernel)
+	}
+	if !reflect.DeepEqual(parameter.NIDs, wantNIDs) {
+		t.Errorf("NIDs = %v, want %v", parameter.NIDs, wantNIDs)
+	}
+}
+
 func TestLegacyBootParameterPatchPolicy(t *testing.T) {
 	authorizer, err := engine.NewBuilder().
 		WithModelPath("../../authz/model.conf").
