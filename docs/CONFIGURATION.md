@@ -63,8 +63,8 @@ environment variables.
 | --- | --- | --- |
 | `auth_enabled` | `false` | Requires a valid JWT on the resource and boot parameter APIs and enables HSM service-token exchange. |
 | `jwks_url` | `""` | JWKS URL used to validate JWTs. `TOKENSMITH_JWKS_URL` takes precedence. |
-| `jwt_issuer` | `"https://tokensmith.example.com"` | Expected issuer in tokens presented to boot-service. Set together with `jwt_audience`. |
-| `jwt_audience` | `"boot-service"` | Expected audience in tokens presented to boot-service. Set together with `jwt_issuer`. |
+| `jwt_issuer` | `""` | Defaults to empty. Set explicitly to the expected issuer, such as `https://tokensmith.example.com`, together with `jwt_audience` to enable token targeting. |
+| `jwt_audience` | `""` | Defaults to empty. Set explicitly to the expected audience, such as `boot-service`, together with `jwt_issuer` to enable token targeting. |
 | `enable_legacy_api` | `true` | Controls availability of legacy BSS-compatible endpoints at `/boot/v1/*`. When `false`, only modern endpoints at root paths are available. |
 | `enable_metrics` | `false` | Starts the dedicated metrics listener. `/metrics` on the main listener does not depend on it. |
 | `metrics_port` | `9090` | Port used for the dedicated metrics listener when `enable_metrics` is `true`. |
@@ -117,7 +117,9 @@ With `auth_enabled: true`, the server:
 
 Set both inbound targeting fields on deployments sharing a signing issuer with
 other services. Auth-enabled configurations with neither setting log a startup
-warning and retain signing-key and lifetime verification.
+warning and retain signing-key and lifetime verification. Issuer and audience
+are unchecked in that mode, so a valid token issued for another service may
+be accepted if both services trust the same JWKS.
 
 If `auth_enabled: false`, `tokensmith_url` is ignored for HSM integration.
 
