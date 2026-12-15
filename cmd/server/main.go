@@ -60,9 +60,11 @@ type Config struct {
 	TokenSmithRefreshSkewSec            int    `mapstructure:"tokensmith_refresh_skew_sec"`
 
 	// Hardware State Manager Configuration (when enabled)
-	HSMURL          string `mapstructure:"hsm_url"`
-	HSMSyncEnabled  bool   `mapstructure:"hsm_sync_enabled"`
-	HSMSyncInterval int    `mapstructure:"hsm_sync_interval"` // in minutes
+	HSMURL           string   `mapstructure:"hsm_url"`
+	HSMSourceID      string   `mapstructure:"hsm_source_id"`
+	HSMAdoptNodeUIDs []string `mapstructure:"hsm_adopt_node_uids"`
+	HSMSyncEnabled   bool     `mapstructure:"hsm_sync_enabled"`
+	HSMSyncInterval  int      `mapstructure:"hsm_sync_interval"` // in minutes
 }
 
 // DefaultConfig returns a configuration with sensible defaults
@@ -152,6 +154,8 @@ func init() {
 
 	// Hardware State Manager configuration flags
 	serveCmd.Flags().String("hsm-url", "", "Hardware State Manager service URL (enables HSM when provided)")
+	serveCmd.Flags().String("hsm-source-id", "", "Stable SMD inventory identity (enables node withdrawal when provided)")
+	serveCmd.Flags().StringSlice("hsm-adopt-node-uids", nil, "Existing unmarked Node UIDs to adopt into this SMD inventory")
 	serveCmd.Flags().Bool("hsm-sync-enabled", true, "Enable background sync with HSM")
 	serveCmd.Flags().Int("hsm-sync-interval", 5, "HSM sync interval in minutes")
 
@@ -400,7 +404,9 @@ func validateConfig(config Config) error {
 	if config.TokenSmithRefreshSkewSec < 0 {
 		return fmt.Errorf("tokensmith-refresh-skew-sec must be >= 0")
 	}
-	// Note: HSM is auto-enabled when hsm-url is provided, no explicit validation needed
+	if len(config.HSMAdoptNodeUIDs) > 0 && (strings.TrimSpace(config.HSMSourceID) == "" || config.HSMURL == "" || !config.HSMSyncEnabled) {
+		return fmt.Errorf("hsm_adopt_node_uids requires hsm_source_id, hsm_url, and enabled HSM sync")
+	}
 	return nil
 }
 

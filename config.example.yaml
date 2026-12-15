@@ -154,6 +154,13 @@ tokensmith_refresh_skew_sec: 120
 # Env var: BOOT_SERVICE_HSM_URL
 hsm_url: "http://smd:27779"
 
+# Stable identity of this SMD inventory. Enable automatic node withdrawal by
+# setting it, then retain it when changing the URL for the same inventory.
+# hsm_source_id: "site-a-smd"
+#
+# Explicitly adopt only reviewed preexisting Node resource UIDs.
+# hsm_adopt_node_uids: []
+
 # Enable background synchronization with HSM.  When false, the service will
 # not attempt periodic pulls from HSM.
 #

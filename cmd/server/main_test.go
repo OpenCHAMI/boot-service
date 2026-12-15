@@ -36,6 +36,8 @@ func TestBindFlagsWithUnderscoreKeys_ConfigValuesBeatUnchangedFlagDefaults(t *te
 	flags.String("tokensmith-target-service", "hsm", "Target service audience for HSM service token exchange")
 	flags.String("tokensmith-bootstrap-policy-scopes-hint", "", "Bootstrap policy scope hint for diagnostics")
 	flags.String("hsm-url", "", "Hardware State Manager service URL")
+	flags.String("hsm-source-id", "", "Stable HSM inventory identity")
+	flags.StringSlice("hsm-adopt-node-uids", nil, "Node UIDs to adopt")
 	flags.Bool("hsm-sync-enabled", true, "Enable background sync with HSM")
 
 	v := viper.New()
@@ -50,6 +52,8 @@ tokensmith_url: http://tokensmith:8080
 tokensmith_target_service: smd
 tokensmith_bootstrap_policy_scopes_hint: hsm:read,hsm:write
 hsm_url: http://smd:27779
+hsm_source_id: site-a-smd
+hsm_adopt_node_uids: [node-old-example]
 hsm_sync_enabled: true
 enable_legacy_api: true
 enable_metrics: false
@@ -80,6 +84,16 @@ enable_metrics: false
 	}
 	if !config.HSMSyncEnabled {
 		t.Fatal("expected hsm_sync_enabled from config")
+	}
+	if config.HSMSourceID != "site-a-smd" || len(config.HSMAdoptNodeUIDs) != 1 || config.HSMAdoptNodeUIDs[0] != "node-old-example" {
+		t.Fatalf("expected HSM source ID and adoption list from config, got %q and %v", config.HSMSourceID, config.HSMAdoptNodeUIDs)
+	}
+	if err := validateConfig(*config); err != nil {
+		t.Fatalf("valid HSM adoption config rejected: %v", err)
+	}
+	config.HSMSourceID = ""
+	if err := validateConfig(*config); err == nil {
+		t.Fatal("HSM adoption without a source ID must fail")
 	}
 	if !config.EnableLegacyAPI {
 		t.Fatal("expected enable_legacy_api from config")

@@ -45,11 +45,21 @@ func TestSMDSyncWithdrawsKnownOwnersFromBootDelivery(t *testing.T) {
 		managedMAC   = "52:54:00:aa:bb:01"
 		existingName = "x0c0s0b0n1"
 		existingMAC  = "52:54:00:aa:bb:02"
+		foreignName  = "x0c0s0b0n2"
+		foreignMAC   = "52:54:00:aa:bb:03"
 		kernel       = "https://example.com/vmlinuz"
 	)
 	existing, err := internal.CreateNode(ctx, client.CreateNodeRequest{
 		Metadata: fabrica.Metadata{Name: existingName},
 		Spec:     v1.NodeSpec{XName: existingName, BootMAC: existingMAC, NID: 2, Role: "Compute", Groups: []string{"compute"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreign, err := internal.CreateNode(ctx, client.CreateNodeRequest{
+		Metadata:    fabrica.Metadata{Name: foreignName},
+		Spec:        v1.NodeSpec{XName: foreignName, BootMAC: foreignMAC, NID: 3, Role: "Compute", Groups: []string{"compute"}},
+		Annotations: map[string]string{nodeinventory.SourceAnnotation: "site-b-smd", nodeinventory.StateAnnotation: nodeinventory.Present},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -117,6 +127,7 @@ func TestSMDSyncWithdrawsKnownOwnersFromBootDelivery(t *testing.T) {
 
 	cfg := hsm.DefaultIntegrationConfig()
 	cfg.HSMConfig.BaseURL = smd.URL
+	cfg.SourceID = "site-a-smd"
 	cfg.SyncInterval = time.Hour
 	logger := log.New(io.Discard, "", 0)
 	newController := func() (*bootscript.FlexibleBootScriptController, http.Handler) {
@@ -179,8 +190,8 @@ func TestSMDSyncWithdrawsKnownOwnersFromBootDelivery(t *testing.T) {
 		}
 	}
 	created := syncToState(controller, nodeinventory.Present)
-	if created.Metadata.Annotations[nodeinventory.SourceAnnotation] == "" {
-		t.Fatal("node created by the sync has no source annotation")
+	if created.Metadata.Annotations[nodeinventory.SourceAnnotation] != cfg.SourceID {
+		t.Fatalf("node has unexpected source annotation: %+v", created.Metadata.Annotations)
 	}
 	if _, err := internal.UpdateNode(ctx, created.Metadata.UID, client.UpdateNodeRequest{
 		Spec: created.Spec, Annotations: map[string]string{"operator": "retained"},
@@ -193,6 +204,13 @@ func TestSMDSyncWithdrawsKnownOwnersFromBootDelivery(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "412") {
 		t.Fatalf("concurrent node change must reject a stale retirement update, got %v", err)
 	}
+	assertBoot(router, "mac="+managedMAC, true)
+
+	// The same inventory is now served at a different endpoint.
+	moved := httptest.NewServer(smd.Config.Handler)
+	t.Cleanup(moved.Close)
+	cfg.HSMConfig.BaseURL = moved.URL
+	controller, router = newController()
 	assertBoot(router, "mac="+managedMAC, true)
 
 	// A failed, malformed or paginated inventory cannot withdraw any node.
@@ -222,12 +240,33 @@ func TestSMDSyncWithdrawsKnownOwnersFromBootDelivery(t *testing.T) {
 		t.Fatalf("existing record was removed or adopted: %v, %v", retained, err)
 	}
 
+	// Adopt a previously stored record after SMD has already removed it.
+	cfg.AdoptNodeUIDs = []string{existing.Metadata.UID, foreign.Metadata.UID}
+	service, err = hsm.NewIntegrationService(cfg, *internal, logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.SyncNodesFromHSM(ctx); err != nil {
+		t.Fatal(err)
+	}
+	adopted, err := internal.GetNode(ctx, existing.Metadata.UID)
+	if err != nil || adopted.Metadata.Annotations[nodeinventory.SourceAnnotation] != cfg.SourceID || !nodeinventory.Withdrawn(adopted) {
+		t.Fatalf("explicitly adopted record was not withdrawn: %v, %v", adopted, err)
+	}
+	unchanged, err := internal.GetNode(ctx, foreign.Metadata.UID)
+	if err != nil || unchanged.Metadata.Annotations[nodeinventory.SourceAnnotation] != "site-b-smd" || nodeinventory.Withdrawn(unchanged) {
+		t.Fatalf("another inventory's record was changed: %v, %v", unchanged, err)
+	}
+	cfg.AdoptNodeUIDs = nil
+
 	// Open the same persistent store with a new controller and empty cache.
 	if err := storage.InitFileBackend(dataDir); err != nil {
 		t.Fatal(err)
 	}
 	restarted, restartedRouter := newController()
 	assertBoot(restartedRouter, "mac="+managedMAC, false)
+	assertBoot(restartedRouter, "mac="+existingMAC, false)
+	assertBoot(restartedRouter, "mac="+foreignMAC, true)
 	populated.Store(true)
 	reactivated := syncToState(restarted, nodeinventory.Present)
 	if reactivated.Metadata.UID != created.Metadata.UID {
