@@ -120,6 +120,7 @@ func TestLegacyBootParameterWritesAcceptNumericNIDs(t *testing.T) {
 	}{
 		{name: "numeric NID", selector: `"nids":[77]`, wantNIDs: []string{"77"}},
 		{name: "string NID", selector: `"nids":["78"]`, wantNIDs: []string{"78"}},
+		{name: "zero-padded string NID", selector: `"nids":["00079"]`, wantNIDs: []string{"79"}},
 		{name: "host and MAC", selector: `"hosts":["x0c0s0b0n0"],"macs":["aa:bb:cc:dd:ee:ff"]`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

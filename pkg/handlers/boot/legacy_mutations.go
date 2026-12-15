@@ -29,10 +29,27 @@ type legacyBootMutation struct {
 	legacyBootPatch
 }
 
+type legacyNID string
+
+func (nid *legacyNID) UnmarshalJSON(data []byte) error {
+	var stringValue string
+	if err := json.Unmarshal(data, &stringValue); err == nil {
+		*nid = legacyNID(stringValue)
+		return nil
+	}
+
+	var numberValue json.Number
+	if err := json.Unmarshal(data, &numberValue); err != nil {
+		return err
+	}
+	*nid = legacyNID(numberValue)
+	return nil
+}
+
 type legacyBootParametersRequest struct {
 	Hosts     []string        `json:"hosts,omitempty"`
 	MACs      []string        `json:"macs,omitempty"`
-	NIDs      []json.Number   `json:"nids,omitempty"`
+	NIDs      []legacyNID     `json:"nids,omitempty"`
 	Params    string          `json:"params,omitempty"`
 	Kernel    string          `json:"kernel,omitempty"`
 	Initrd    string          `json:"initrd,omitempty"`
@@ -53,10 +70,10 @@ func decodeLegacyBootParametersRequest(body io.Reader) (BootParametersRequest, e
 
 	nids := make([]string, 0, len(request.NIDs))
 	for _, value := range request.NIDs {
-		if _, err := strconv.ParseInt(value.String(), 10, 32); err != nil {
+		if _, err := strconv.ParseInt(string(value), 10, 32); err != nil {
 			return BootParametersRequest{}, fmt.Errorf("invalid NID %q", value)
 		}
-		nids = append(nids, value.String())
+		nids = append(nids, string(value))
 	}
 
 	return BootParametersRequest{
