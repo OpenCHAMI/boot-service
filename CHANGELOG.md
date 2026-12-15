@@ -22,8 +22,9 @@ Changes remain marked `Unreleased` until they ship in a tagged release.
   `http://localhost:8080`.
 - Added JWT enforcement through Fabrica's generated TokenSmith middleware. With
   `auth_enabled: true`, the resource and boot parameter APIs require a valid
-  token, while boot scripts and service information stay public. Issuer and
-  audience are not yet checked; see `docs/AUTHENTICATION.md`.
+  token, while boot scripts and service information stay public. Set both
+  `jwt_issuer` and `jwt_audience` to enforce token targeting. See
+  `docs/AUTHENTICATION.md`.
 - Added `jwks_url` and `--jwks-url`.
 
 ### Changed
