@@ -29,6 +29,64 @@ type legacyBootMutation struct {
 	legacyBootPatch
 }
 
+type legacyNID string
+
+func (nid *legacyNID) UnmarshalJSON(data []byte) error {
+	var stringValue string
+	if err := json.Unmarshal(data, &stringValue); err == nil {
+		*nid = legacyNID(stringValue)
+		return nil
+	}
+
+	var numberValue json.Number
+	if err := json.Unmarshal(data, &numberValue); err != nil {
+		return err
+	}
+	*nid = legacyNID(numberValue)
+	return nil
+}
+
+type legacyBootParametersRequest struct {
+	Hosts     []string        `json:"hosts,omitempty"`
+	MACs      []string        `json:"macs,omitempty"`
+	NIDs      []legacyNID     `json:"nids,omitempty"`
+	Params    string          `json:"params,omitempty"`
+	Kernel    string          `json:"kernel,omitempty"`
+	Initrd    string          `json:"initrd,omitempty"`
+	CloudInit CloudInitConfig `json:"cloud-init,omitempty"`
+}
+
+// decodeLegacyBootParametersRequest accepts ochami's numeric NIDs while
+// preserving the string NIDs used by the legacy boot parameter representation.
+func decodeLegacyBootParametersRequest(body io.Reader) (BootParametersRequest, error) {
+	var request legacyBootParametersRequest
+	decoder := json.NewDecoder(body)
+	if err := decoder.Decode(&request); err != nil {
+		return BootParametersRequest{}, err
+	}
+	if _, err := decoder.Token(); err != io.EOF {
+		return BootParametersRequest{}, fmt.Errorf("expected a single JSON object")
+	}
+
+	nids := make([]string, 0, len(request.NIDs))
+	for _, value := range request.NIDs {
+		if _, err := strconv.ParseInt(string(value), 10, 32); err != nil {
+			return BootParametersRequest{}, fmt.Errorf("invalid NID %q", value)
+		}
+		nids = append(nids, string(value))
+	}
+
+	return BootParametersRequest{
+		Hosts:     request.Hosts,
+		Macs:      request.MACs,
+		Nids:      nids,
+		Params:    request.Params,
+		Kernel:    request.Kernel,
+		Initrd:    request.Initrd,
+		CloudInit: request.CloudInit,
+	}, nil
+}
+
 // decodeLegacyBootMutation accepts ochami's numeric NIDs and the numeric
 // strings used in boot-service's legacy boot parameter representation.
 func decodeLegacyBootMutation(body io.Reader) (legacyBootMutation, []int32, error) {
