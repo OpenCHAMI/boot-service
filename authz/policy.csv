@@ -82,6 +82,7 @@ p, role:editor, /bootparameters, PUT
 p, role:editor, /boot/v1/bootparameters, GET
 p, role:editor, /boot/v1/bootparameters, POST
 p, role:editor, /boot/v1/bootparameters, PUT
+p, role:editor, /boot/v1/bootparameters, PATCH
 
 p, role:admin, /bootparameters, GET
 p, role:admin, /bootparameters, POST
@@ -90,4 +91,5 @@ p, role:admin, /bootparameters, DELETE
 p, role:admin, /boot/v1/bootparameters, GET
 p, role:admin, /boot/v1/bootparameters, POST
 p, role:admin, /boot/v1/bootparameters, PUT
+p, role:admin, /boot/v1/bootparameters, PATCH
 p, role:admin, /boot/v1/bootparameters, DELETE
