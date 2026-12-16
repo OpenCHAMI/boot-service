@@ -60,16 +60,20 @@ ifneq ($(strip $(LOCAL_FABRICA)),)
 endif
 	$(FABRICA_ENV) $(FABRICA_CMD) generate $(FABRICA_SOURCE_ARG) $(FABRICA_FORCE_FLAG)
 
-generate-check: ## Fail if generated files are out of sync (requires clean git tree)
-	@if ! git diff --quiet || ! git diff --cached --quiet; then \
+untracked_generated = bash scripts/untracked-fabrica-files.sh
+
+generate-check: ## Fail if generated files are out of sync
+	@untracked="$$($(untracked_generated))" || exit $$?; \
+	if ! git diff --quiet || ! git diff --cached --quiet || [ -n "$$untracked" ]; then \
 		echo "Working tree must be clean before running generate-check"; \
 		git --no-pager status --short; \
 		exit 1; \
 	fi
 	$(MAKE) generate LOCAL_FABRICA="$(LOCAL_FABRICA)"
-	@if ! git diff --quiet || ! git diff --cached --quiet; then \
+	@untracked="$$($(untracked_generated))" || exit $$?; \
+	if ! git diff --quiet || ! git diff --cached --quiet || [ -n "$$untracked" ]; then \
 		echo "Generated files are out of sync. Run 'make generate' and commit the results."; \
-		git --no-pager diff --stat; \
+		git --no-pager status --short; \
 		exit 1; \
 	fi
 
