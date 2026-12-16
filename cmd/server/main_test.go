@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
@@ -35,6 +36,8 @@ func TestBindFlagsWithUnderscoreKeys_ConfigValuesBeatUnchangedFlagDefaults(t *te
 	flags.String("tokensmith-target-service", "hsm", "Target service audience for HSM service token exchange")
 	flags.String("tokensmith-bootstrap-policy-scopes-hint", "", "Bootstrap policy scope hint for diagnostics")
 	flags.String("hsm-url", "", "Hardware State Manager service URL")
+	flags.String("hsm-source-id", "", "Stable HSM inventory identity")
+	flags.StringSlice("hsm-adopt-node-uids", nil, "Node UIDs to adopt")
 	flags.Bool("hsm-sync-enabled", true, "Enable background sync with HSM")
 
 	v := viper.New()
@@ -44,11 +47,13 @@ func TestBindFlagsWithUnderscoreKeys_ConfigValuesBeatUnchangedFlagDefaults(t *te
 
 	v.SetConfigType("yaml")
 	configYAML := `
-enable_auth: true
+auth_enabled: true
 tokensmith_url: http://tokensmith:8080
 tokensmith_target_service: smd
 tokensmith_bootstrap_policy_scopes_hint: hsm:read,hsm:write
 hsm_url: http://smd:27779
+hsm_source_id: site-a-smd
+hsm_adopt_node_uids: [node-old-example]
 hsm_sync_enabled: true
 enable_legacy_api: true
 enable_metrics: false
@@ -62,8 +67,8 @@ enable_metrics: false
 		t.Fatalf("Unmarshal failed: %v", err)
 	}
 
-	if !config.EnableAuth {
-		t.Fatal("expected enable_auth config value to override unchanged --enable-auth default")
+	if !config.AuthEnabled {
+		t.Fatal("expected auth_enabled config value to override unchanged --auth-enabled default")
 	}
 	if config.TokenSmithURL != "http://tokensmith:8080" {
 		t.Fatalf("expected tokensmith_url from config, got %q", config.TokenSmithURL)
@@ -79,6 +84,16 @@ enable_metrics: false
 	}
 	if !config.HSMSyncEnabled {
 		t.Fatal("expected hsm_sync_enabled from config")
+	}
+	if config.HSMSourceID != "site-a-smd" || len(config.HSMAdoptNodeUIDs) != 1 || config.HSMAdoptNodeUIDs[0] != "node-old-example" {
+		t.Fatalf("expected HSM source ID and adoption list from config, got %q and %v", config.HSMSourceID, config.HSMAdoptNodeUIDs)
+	}
+	if err := validateConfig(*config); err != nil {
+		t.Fatalf("valid HSM adoption config rejected: %v", err)
+	}
+	config.HSMSourceID = ""
+	if err := validateConfig(*config); err == nil {
+		t.Fatal("HSM adoption without a source ID must fail")
 	}
 	if !config.EnableLegacyAPI {
 		t.Fatal("expected enable_legacy_api from config")
@@ -126,6 +141,17 @@ func TestBindFlagsWithUnderscoreKeys_ChangedHyphenatedFlagsUseUnderscoreKeys(t *
 	}
 	if !v.GetBool("enable_metrics") {
 		t.Fatal("expected --enable-metrics to bind to enable_metrics")
+	}
+}
+
+var registerPrefixesOnce = sync.OnceValue(registerResourcePrefixes)
+
+// registerResourcePrefixesForTest registers prefixes once per test binary:
+// Fabrica panics when a resource kind is registered twice.
+func registerResourcePrefixesForTest(t *testing.T) {
+	t.Helper()
+	if err := registerPrefixesOnce(); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -340,6 +366,7 @@ func newRouterWithLegacyModeForTest(t *testing.T, enableLegacyAPI bool) http.Han
 	bootHandler := boot.NewHandler(*bootClient, log.New(io.Discard, "", 0))
 
 	// Always register modern routes
+	RegisterGeneratedPublicRoutes(r)
 	bootHandler.RegisterModernRoutes(r)
 
 	// Conditionally register legacy routes
@@ -359,9 +386,8 @@ func TestInitializeHSMServiceTokenManager_IgnoresTokenSmithWhenAuthDisabled(t *t
 	defer log.SetOutput(originalWriter)
 
 	manager, err := initializeHSMServiceTokenManager(context.Background(), Config{
-		EnableAuth:    false,
-		TokenSmithURL: "http://tokensmith.example",
-		HSMURL:        "http://hsm.example",
+		GeneratedFeatureConfig: GeneratedFeatureConfig{TokenSmithURL: "http://tokensmith.example"},
+		HSMURL:                 "http://hsm.example",
 	}, log.New(io.Discard, "", 0))
 	if err != nil {
 		t.Fatalf("expected no error when auth is disabled, got %v", err)
@@ -378,9 +404,8 @@ func TestInitializeHSMServiceTokenManager_RequiresBootstrapTokenWhenAuthEnabled(
 	t.Setenv("TOKENSMITH_BOOTSTRAP_TOKEN", "")
 
 	manager, err := initializeHSMServiceTokenManager(context.Background(), Config{
-		EnableAuth:    true,
-		TokenSmithURL: "http://tokensmith.example",
-		HSMURL:        "http://hsm.example",
+		GeneratedFeatureConfig: GeneratedFeatureConfig{AuthEnabled: true, TokenSmithURL: "http://tokensmith.example"},
+		HSMURL:                 "http://hsm.example",
 	}, log.New(io.Discard, "", 0))
 	if err == nil {
 		t.Fatal("expected error when auth is enabled and bootstrap token is missing")

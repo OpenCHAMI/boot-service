@@ -29,7 +29,7 @@ endpoints are available at `/boot/v1/*` when `enable_legacy_api: true`.
 ### Prerequisites
 
 - GNU Make
-- A Go toolchain compatible with `go.mod` (this branch currently declares `go 1.26.5`)
+- A Go toolchain compatible with the minimum version declared in `go.mod`
 - `pre-commit` if you want local CI-style checks
 
 ### Configure
@@ -87,9 +87,7 @@ Example overrides:
 ```bash
 ./bin/server serve \
   --port 8082 \
-  --enable-auth \
-  --hsm-url http://localhost:27779 \
-  --tokensmith_url http://localhost:8080
+  --hsm-url http://localhost:27779
 ```
 
 ## Current API Behavior
@@ -99,7 +97,8 @@ Example overrides:
 - `GET /health` returns a small JSON health response
 - `GET /openapi.json` serves the generated OpenAPI document
 - `GET /docs` serves Swagger UI
-- When `enable_metrics` or `--enable-metrics` is enabled, Fabrica-generated Prometheus metrics are exposed at `/metrics` on the main server listener and on the separate metrics listener configured by `metrics_port`
+- `GET /.well-known/api-catalog` serves the generated RFC 9727 API catalog; its base URL is set at generation time (see `docs/API.md`)
+- `GET /metrics` serves Fabrica-generated Prometheus metrics on the main listener; `enable_metrics` or `--enable-metrics` also serves them on the separate listener configured by `metrics_port`
 
 ### Modern Resource APIs
 
@@ -121,10 +120,23 @@ The boot service provides modern boot API endpoints at root paths:
 - `POST /bootparameters` - Create boot configuration
 - `PUT /bootparameters` - Update boot configuration
 - `DELETE /bootparameters` - Delete boot configuration
-- `GET /service/status` - Service status information
+- `GET /service/status` - Public Fabrica service status
 - `GET /service/version` - Service version information
 
-These endpoints accept node identifiers (`host`, `mac`, or `nid`) and support
+The version endpoint reports the running boot-service build, matching
+`./bin/server version`. Development builds without release metadata report `dev`.
+Fabrica's generator version is separate and appears in the server/client version
+commands. Legacy version and status endpoints also use the boot-service build
+version.
+
+The public status response is `{"service":"boot-service","status":"ok"}`.
+Statuses `ok` and `degraded` return HTTP 200; `down` and `initializing` return
+HTTP 503. The generated provider currently reports `ok`; it does not check
+dependencies. Build metadata is omitted. Clients using the previous
+`service_name`, `service_version`, and `service_status` fields must migrate to
+this response or use `/boot/v1/service/status` with legacy API enabled.
+
+The boot endpoints accept node identifiers (`host`, `mac`, or `nid`) and support
 intelligent boot configuration matching by score and priority.
 
 ### Legacy BSS Compatibility
@@ -135,15 +147,23 @@ When `enable_legacy_api: true`, legacy BSS-compatible routes are available at `/
 - `GET /boot/v1/bootparameters`
 - `POST /boot/v1/bootparameters`
 - `PUT /boot/v1/bootparameters`
+- `PATCH /boot/v1/bootparameters`
 - `DELETE /boot/v1/bootparameters`
 - `GET /boot/v1/service/status`
 - `GET /boot/v1/service/version`
 
 When legacy API is disabled, only the modern endpoints at root paths are available.
 
-**Important:** Both modern and legacy endpoints use the same handler logic and support
-the same features. The `profile` query parameter is ignored and the controller always
-auto-resolves the best matching boot configuration by score and priority.
+The legacy PATCH accepts a BSS boot-parameters object with `hosts`, `macs`, or
+`nids` as selectors and at least one nonempty `kernel`, `initrd`, or `params`
+value. It updates the supplied fields on matching boot configurations and
+preserves other fields. Legacy DELETE accepts the same selectors in a JSON body.
+Existing query selectors take precedence when supplied. Both operations act on
+whole boot configurations. A change to a shared configuration affects every
+node it targets.
+
+The `profile` query parameter is ignored and the controller always auto-resolves
+the best matching boot configuration by score and priority.
 
 ### Boot Profiles
 
@@ -156,18 +176,20 @@ See `docs/PROFILES.md` for the full model and examples.
 
 ### Authentication and HSM Integration
 
-- The repository includes a reusable `pkg/auth` package for JWT, JWKS, scope, and service-token middleware patterns
-- The current server binary does not attach `pkg/auth` request middleware in `cmd/server/main.go`
-- `enable_auth: true` currently gates TokenSmith-dependent startup behavior and requires `tokensmith_url`
+- `auth_enabled: true` requires a valid JWT on protected APIs. Configure `tokensmith_url`, a JWKS URL, and the expected `jwt_issuer` and `jwt_audience`. See [Authentication](docs/AUTHENTICATION.md).
+- Boot scripts stay public because nodes request them before they can hold a token
 - Supplying `hsm_url` enables HSM-backed node lookups
-- If both `enable_auth: true` and `tokensmith_url` are set, the server can exchange a bootstrap token for short-lived HSM service tokens
+- If both `auth_enabled: true` and `tokensmith_url` are set, the server can exchange a bootstrap token for short-lived HSM service tokens
+- The repository also includes a reusable `pkg/auth` package for JWT, JWKS, scope, and service-token middleware patterns, which the server binary does not use
 
 ## Development Workflow
 
 ### Fabrica Generation
 
 Resource definitions live under `apis/boot.openchami.io/v1/` and are wired by
-`.fabrica.yaml` and `apis.yaml`.
+`.fabrica.yaml` and `apis.yaml`. Storage, metrics, and authentication startup are
+generated into `cmd/server/features_generated.go`; `main.go` only composes them.
+Commit `cmd/server/features_manifest_generated.json` with the generated files.
 
 Do not edit `*_generated.go` files manually.
 

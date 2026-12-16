@@ -42,6 +42,14 @@ func TestScriptCache(t *testing.T) {
 	if found {
 		t.Errorf("Expected cache entry to be invalidated")
 	}
+
+	// Work already in progress cannot reinsert a script from before withdrawal.
+	_, _, epoch := cache.get("test-key2")
+	cache.InvalidateByNodeID("node2")
+	cache.setIfCurrent(epoch, "test-key2", "stale", "node2", "config2")
+	if _, found = cache.Get("test-key2"); found {
+		t.Fatal("script generated before invalidation entered the cache")
+	}
 }
 
 // TestIPXETemplates tests the iPXE script generation templates

@@ -31,69 +31,84 @@ type Handler struct {
 	client     client.Client
 	controller BootController
 	logger     *log.Logger
+	buildInfo  BuildInfo
 }
 
 // NewHandler creates a new boot API handler with standard controller
-func NewHandler(c client.Client, logger *log.Logger) *Handler {
+func NewHandler(c client.Client, logger *log.Logger, options ...HandlerOption) *Handler {
 	controller := bootscript.NewBootScriptController(c, logger)
-	return &Handler{
-		client:     c,
-		controller: controller,
-		logger:     logger,
-	}
+	return NewHandlerWithController(c, controller, logger, options...)
 }
 
 // NewHandlerWithController creates a new boot API handler with a custom controller
-func NewHandlerWithController(c client.Client, controller BootController, logger *log.Logger) *Handler {
-	return &Handler{
+func NewHandlerWithController(c client.Client, controller BootController, logger *log.Logger, options ...HandlerOption) *Handler {
+	handler := &Handler{
 		client:     c,
 		controller: controller,
 		logger:     logger,
+		buildInfo:  BuildInfo{Version: "dev"},
 	}
+	for _, option := range options {
+		option(handler)
+	}
+	return handler
 }
 
-// RegisterModernRoutes registers modern boot API routes at root paths
-// These are always available regardless of enable_legacy_api setting
+// RegisterModernRoutes registers every modern boot API route at root paths on r.
+// Use the public and protected variants to apply different middleware to each.
 func (h *Handler) RegisterModernRoutes(r chi.Router) {
-	// Boot parameters endpoints
-	r.Route("/bootparameters", func(r chi.Router) {
-		r.Get("/", h.GetBootParameters)
-		r.Post("/", h.CreateBootParameters)
-		r.Put("/", h.UpdateBootParameters)
-		r.Delete("/", h.DeleteBootParameters)
-	})
-
-	// Boot script endpoint
-	r.Get("/bootscript", h.GetBootScript)
-
-	// Service endpoints
-	r.Route("/service", func(r chi.Router) {
-		r.Get("/status", h.GetServiceStatus)
-		r.Get("/version", h.GetServiceVersion)
-	})
+	h.RegisterModernPublicRoutes(r)
+	h.RegisterModernProtectedRoutes(r)
 }
 
-// RegisterLegacyRoutes registers legacy BSS API routes at /boot/v1
+// RegisterModernPublicRoutes registers the modern routes that must not require
+// authentication. Nodes request boot scripts from firmware, before they can
+// hold a token. Public service status is registered by the generated routes.
+func (h *Handler) RegisterModernPublicRoutes(r chi.Router) {
+	r.Get("/bootscript", h.GetBootScript)
+	r.Get("/service/version", h.GetServiceVersion)
+}
+
+// RegisterModernProtectedRoutes registers the modern routes that read or change
+// boot configuration. They expose the same data as /bootconfigurations and must
+// receive the same protection, or they would bypass it.
+func (h *Handler) RegisterModernProtectedRoutes(r chi.Router) {
+	const path = "/bootparameters"
+	registerBootParameterRoutes(r, h, path)
+	r.Delete(path, h.DeleteBootParameters)
+}
+
+// RegisterLegacyRoutes registers every legacy BSS API route at /boot/v1 on r.
 // These are ONLY available when enable_legacy_api: true
 func (h *Handler) RegisterLegacyRoutes(r chi.Router) {
-	r.Route("/boot/v1", func(r chi.Router) {
-		// Boot parameters endpoints
-		r.Route("/bootparameters", func(r chi.Router) {
-			r.Get("/", h.GetBootParameters)
-			r.Post("/", h.CreateBootParameters)
-			r.Put("/", h.UpdateBootParameters)
-			r.Delete("/", h.DeleteBootParameters)
-		})
+	h.RegisterLegacyPublicRoutes(r)
+	h.RegisterLegacyProtectedRoutes(r)
+}
 
-		// Boot script endpoint
-		r.Get("/bootscript", h.GetBootScript)
+// RegisterLegacyPublicRoutes is the /boot/v1 counterpart of
+// RegisterModernPublicRoutes.
+func (h *Handler) RegisterLegacyPublicRoutes(r chi.Router) {
+	r.Get("/boot/v1/bootscript", h.GetBootScript)
+	r.Get("/boot/v1/service/status", h.GetServiceStatus)
+	r.Get("/boot/v1/service/version", h.GetServiceVersion)
+}
 
-		// Service endpoints
-		r.Route("/service", func(r chi.Router) {
-			r.Get("/status", h.GetServiceStatus)
-			r.Get("/version", h.GetServiceVersion)
-		})
-	})
+// RegisterLegacyProtectedRoutes is the /boot/v1 counterpart of
+// RegisterModernProtectedRoutes.
+func (h *Handler) RegisterLegacyProtectedRoutes(r chi.Router) {
+	const path = "/boot/v1/bootparameters"
+	registerBootParameterRoutes(r, h, path)
+	r.Patch(path, h.patchLegacyBootParameters)
+	r.Delete(path, h.deleteLegacyBootParameters)
+}
+
+// registerBootParameterRoutes uses flat patterns rather than a chi subrouter:
+// /boot/v1 is split across router groups, which chi cannot mount twice, and
+// middleware in a group sees the complete route pattern that AuthZ policies name.
+func registerBootParameterRoutes(r chi.Router, h *Handler, path string) {
+	r.Get(path, h.GetBootParameters)
+	r.Post(path, h.CreateBootParameters)
+	r.Put(path, h.UpdateBootParameters)
 }
 
 // GetBootParameters handles GET /bootparameters and GET /boot/v1/bootparameters
@@ -140,8 +155,8 @@ func (h *Handler) GetBootParameters(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) CreateBootParameters(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
-	var req BootParametersRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	req, err := decodeLegacyBootParametersRequest(r.Body)
+	if err != nil {
 		h.writeError(w, http.StatusBadRequest, "Invalid request format", err.Error())
 		return
 	}
@@ -178,8 +193,8 @@ func (h *Handler) CreateBootParameters(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) UpdateBootParameters(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
-	var req BootParametersRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	req, err := decodeLegacyBootParametersRequest(r.Body)
+	if err != nil {
 		h.writeError(w, http.StatusBadRequest, "Invalid request format", err.Error())
 		return
 	}
@@ -241,19 +256,23 @@ func (h *Handler) UpdateBootParameters(w http.ResponseWriter, r *http.Request) {
 
 // DeleteBootParameters handles DELETE /bootparameters and DELETE /boot/v1/bootparameters
 func (h *Handler) DeleteBootParameters(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-
-	// Parse query parameters to identify which configurations to delete
-	host := r.URL.Query().Get("host")
-	mac := r.URL.Query().Get("mac")
-	nid := r.URL.Query().Get("nid")
-	name := r.URL.Query().Get("name")
-
-	if host == "" && mac == "" && nid == "" && name == "" {
+	identifiers := bootParameterQueryIdentifiers(r)
+	if len(identifiers) == 0 {
 		h.writeError(w, http.StatusBadRequest, "Missing identifier", "At least one identifier (host, mac, nid, or name) must be provided")
 		return
 	}
+	h.deleteMatchingBootParameters(w, r, func(config apiv1.BootConfiguration) bool {
+		return h.configMatchesIdentifiers(config, identifiers)
+	})
+}
 
+func bootParameterQueryIdentifiers(r *http.Request) []string {
+	query := r.URL.Query()
+	return ParseNodeIdentifiersFromQuery(query.Get("host"), query.Get("mac"), query.Get("nid"), query.Get("name"))
+}
+
+func (h *Handler) deleteMatchingBootParameters(w http.ResponseWriter, r *http.Request, matches func(apiv1.BootConfiguration) bool) {
+	ctx := r.Context()
 	// Get all configurations and filter by identifiers
 	configs, err := h.client.GetBootConfigurations(ctx)
 	if err != nil {
@@ -261,17 +280,13 @@ func (h *Handler) DeleteBootParameters(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	identifiers := ParseNodeIdentifiersFromQuery(host, mac, nid, name)
-	matchingConfigs := h.filterConfigurationsByIdentifiers(configs, identifiers)
-
-	if len(matchingConfigs) == 0 {
-		h.writeError(w, http.StatusNotFound, "No matching boot parameters found", "")
-		return
-	}
-
-	// Delete all matching configurations
 	var deletedConfigs []BootParameters
-	for _, config := range matchingConfigs {
+	found := false
+	for _, config := range configs {
+		if !matches(config) {
+			continue
+		}
+		found = true
 		err := h.client.DeleteBootConfiguration(ctx, config.Metadata.UID)
 		if err != nil {
 			h.logger.Printf("Warning: Failed to delete configuration %s: %v", config.Metadata.UID, err)
@@ -279,6 +294,10 @@ func (h *Handler) DeleteBootParameters(w http.ResponseWriter, r *http.Request) {
 		}
 		legacyParam := ConvertBootConfigurationToLegacy(&config)
 		deletedConfigs = append(deletedConfigs, legacyParam)
+	}
+	if !found {
+		h.writeError(w, http.StatusNotFound, "No matching boot parameters found", "")
+		return
 	}
 
 	response := BootParametersResponse{
@@ -327,15 +346,15 @@ func (h *Handler) GetBootScript(w http.ResponseWriter, r *http.Request) {
 	w.Write([]byte(script)) //nolint:errcheck
 }
 
-// GetServiceStatus handles GET /service/status and GET /boot/v1/service/status
+// GetServiceStatus handles the legacy GET /boot/v1/service/status endpoint.
 func (h *Handler) GetServiceStatus(w http.ResponseWriter, r *http.Request) { //nolint:revive
-	status := CreateServiceStatus("2.0.0-fabrica")
+	status := CreateServiceStatus(h.buildInfo.Version)
 	h.writeJSON(w, http.StatusOK, status)
 }
 
 // GetServiceVersion handles GET /service/version and GET /boot/v1/service/version
 func (h *Handler) GetServiceVersion(w http.ResponseWriter, r *http.Request) { //nolint:revive
-	version := CreateServiceVersion("2.0.0-fabrica", "2025-10-08", "main")
+	version := CreateServiceVersion(h.buildInfo.Version, h.buildInfo.Date, h.buildInfo.Commit)
 	h.writeJSON(w, http.StatusOK, version)
 }
 

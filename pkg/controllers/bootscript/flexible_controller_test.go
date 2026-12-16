@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -80,9 +81,13 @@ nodes:
 // createMockBootService creates a mock boot service for testing
 func createMockBootService(t *testing.T) *httptest.Server { //nolint:revive
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { //nolint:revive
-		// Mock boot service always returns "not found" so fallback is tested
-		w.WriteHeader(http.StatusNotFound)
-		w.Write([]byte(`{"error": "node not found"}`)) //nolint:errcheck
+		// List endpoints return a successful empty collection before discovery.
+		if r.Method == http.MethodGet && (r.URL.Path == "/nodes" || r.URL.Path == "/bootconfigurations") {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte("[]"))
+			return
+		}
+		http.NotFound(w, r)
 	}))
 }
 
@@ -121,6 +126,18 @@ func createMockHSMService(t *testing.T) *httptest.Server {
 			}
 			w.Header().Set("Content-Type", "application/json")
 			json.NewEncoder(w).Encode(component) //nolint:errcheck
+
+		case "/hsm/v2/Inventory/EthernetInterfaces":
+			interfaces := []hsm.HSMEthernetInterface{
+				{MACAddress: "00:1B:63:84:45:F1", ComponentID: "x3000c0s0b0n0", Type: "Node"},
+			}
+			w.Header().Set("Content-Type", "application/json")
+			json.NewEncoder(w).Encode(interfaces) //nolint:errcheck
+
+		case "/hsm/v2/memberships/x3000c0s0b0n0":
+			membership := hsm.HSMMembership{ID: "x3000c0s0b0n0", GroupLabels: []string{"compute"}}
+			w.Header().Set("Content-Type", "application/json")
+			json.NewEncoder(w).Encode(membership) //nolint:errcheck
 
 		default:
 			t.Logf("Unhandled HSM path: %s", r.URL.Path)
@@ -190,42 +207,6 @@ func TestFlexibleController_YAMLProvider(t *testing.T) {
 
 		t.Logf("YAML provider stats: %+v", stats)
 	})
-
-	t.Run("Boot Script Generation with YAML Fallback", func(t *testing.T) {
-		// Test with node that exists in YAML
-		script, err := controller.GenerateBootScriptWithFallback(ctx, "x1000c0s0b0n0")
-		if err != nil {
-			t.Errorf("Failed to generate boot script with YAML fallback: %v", err)
-			return
-		}
-
-		if len(script) == 0 {
-			t.Error("Generated script is empty")
-			return
-		}
-
-		// Should be iPXE format
-		if script[:6] != "#!ipxe" {
-			t.Errorf("Expected iPXE script, got: %s", script[:20])
-		}
-
-		t.Logf("✅ Generated boot script with YAML fallback (%d bytes)", len(script))
-	})
-
-	t.Run("Boot Script Generation by MAC", func(t *testing.T) {
-		// Test with MAC address from YAML
-		script, err := controller.GenerateBootScriptWithFallback(ctx, "00:1B:63:84:45:F0")
-		if err != nil {
-			t.Errorf("Failed to generate boot script by MAC: %v", err)
-			return
-		}
-
-		if len(script) == 0 {
-			t.Error("Generated script is empty")
-		}
-
-		t.Logf("✅ Generated boot script by MAC address (%d bytes)", len(script))
-	})
 }
 
 func TestFlexibleController_HSMProvider(t *testing.T) {
@@ -291,20 +272,16 @@ func TestFlexibleController_HSMProvider(t *testing.T) {
 		t.Logf("HSM provider stats: %+v", stats)
 	})
 
-	t.Run("Boot Script Generation with HSM Fallback", func(t *testing.T) {
-		// Test with node that exists in HSM
-		script, err := controller.GenerateBootScriptWithFallback(ctx, "x3000c0s0b0n0")
+	t.Run("Boot Script Generation on Node Store Miss", func(t *testing.T) {
+		// The node store has no nodes; the HSM provider resolves the node, and
+		// with no boot configuration the script is the minimal one for it.
+		script, err := controller.GenerateBootScript(ctx, "x3000c0s0b0n0", "")
 		if err != nil {
-			t.Errorf("Failed to generate boot script with HSM fallback: %v", err)
-			return
+			t.Fatalf("GenerateBootScript returned error: %v", err)
 		}
-
-		if len(script) == 0 {
-			t.Error("Generated script is empty")
-			return
+		if !strings.Contains(script, "found node x3000c0s0b0n0") {
+			t.Fatalf("expected the HSM provider to resolve the node, got:\n%s", script)
 		}
-
-		t.Logf("✅ Generated boot script with HSM fallback (%d bytes)", len(script))
 	})
 }
 
@@ -357,7 +334,7 @@ func TestFlexibleController_ProviderComparison(t *testing.T) {
 		// Test YAML provider performance
 		start := time.Now()
 		for i := 0; i < 5; i++ {
-			_, err := yamlController.GenerateBootScriptWithFallback(ctx, "x1000c0s0b0n0")
+			_, err := yamlController.GenerateBootScript(ctx, "x1000c0s0b0n0", "")
 			if err != nil {
 				t.Errorf("YAML script generation failed: %v", err)
 			}
@@ -367,7 +344,7 @@ func TestFlexibleController_ProviderComparison(t *testing.T) {
 		// Test HSM provider performance
 		start = time.Now()
 		for i := 0; i < 5; i++ {
-			_, err := hsmController.GenerateBootScriptWithFallback(ctx, "x3000c0s0b0n0")
+			_, err := hsmController.GenerateBootScript(ctx, "x3000c0s0b0n0", "")
 			if err != nil {
 				t.Errorf("HSM script generation failed: %v", err)
 			}
@@ -405,7 +382,7 @@ func BenchmarkFlexibleController_YAML(b *testing.B) {
 	b.ResetTimer()
 
 	for i := 0; i < b.N; i++ {
-		_, err := controller.GenerateBootScriptWithFallback(ctx, "x1000c0s0b0n0")
+		_, err := controller.GenerateBootScript(ctx, "x1000c0s0b0n0", "")
 		if err != nil {
 			b.Fatalf("Script generation failed: %v", err)
 		}

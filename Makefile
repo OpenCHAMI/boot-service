@@ -9,6 +9,7 @@
 BINARY_NAME=boot-service
 GO=go
 GOFLAGS=-v
+TEST_FLAGS ?= -shuffle=on -count=1
 TEST_TIMEOUT ?= 5m
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo "dev")
 COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo "unknown")
@@ -18,8 +19,10 @@ CONTAINER_TAG ?= latest
 CONTAINER_GO_VERSION ?= $(shell awk '/^go / {print $$2; exit}' go.mod)
 GO_TOOLCHAIN_VERSION ?= $(shell awk '/^go / {print $$2; exit}' go.mod)
 FABRICA_VERSION ?= $(shell awk '/github.com\/openchami\/fabrica[[:space:]]+v/ {print $$2; exit}' go.mod)
-LDFLAGS=-ldflags "-X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.date=$(DATE)"
-FABRICA_CMD ?= go run github.com/openchami/fabrica/cmd/fabrica@$(FABRICA_VERSION)
+LDFLAGS=-ldflags "-X main.serviceVersion=$(VERSION) -X main.serviceCommit=$(COMMIT) -X main.serviceDate=$(DATE)"
+CLIENT_LDFLAGS=-ldflags "-X main.clientVersion=$(VERSION) -X main.clientCommit=$(COMMIT) -X main.clientDate=$(DATE)"
+# The generator must report Fabrica's version, not this service's VERSION/COMMIT.
+FABRICA_CMD ?= go run -ldflags "-X main.version=$(FABRICA_VERSION)" github.com/openchami/fabrica/cmd/fabrica@$(FABRICA_VERSION)
 FABRICA_SOURCE_ARG ?=
 FABRICA_FORCE_FLAG ?=
 FABRICA_ENV ?=
@@ -44,8 +47,8 @@ help: ## Display this help screen
 
 
 build: generate
-	go build -o bin/server ./cmd/server/
-	go build -o bin/client ./cmd/client/
+	go build $(LDFLAGS) -o bin/server ./cmd/server/
+	go build $(CLIENT_LDFLAGS) -o bin/client ./cmd/client/
 
 generate: ## Regenerate Fabrica outputs from apis/.fabrica.yaml/apis.yaml
 ifneq ($(strip $(LOCAL_FABRICA)),)
@@ -57,26 +60,30 @@ ifneq ($(strip $(LOCAL_FABRICA)),)
 endif
 	$(FABRICA_ENV) $(FABRICA_CMD) generate $(FABRICA_SOURCE_ARG) $(FABRICA_FORCE_FLAG)
 
-generate-check: ## Fail if generated files are out of sync (requires clean git tree)
-	@if ! git diff --quiet || ! git diff --cached --quiet; then \
+untracked_generated = bash scripts/untracked-fabrica-files.sh
+
+generate-check: ## Fail if generated files are out of sync
+	@untracked="$$($(untracked_generated))" || exit $$?; \
+	if ! git diff --quiet || ! git diff --cached --quiet || [ -n "$$untracked" ]; then \
 		echo "Working tree must be clean before running generate-check"; \
 		git --no-pager status --short; \
 		exit 1; \
 	fi
 	$(MAKE) generate LOCAL_FABRICA="$(LOCAL_FABRICA)"
-	@if ! git diff --quiet || ! git diff --cached --quiet; then \
+	@untracked="$$($(untracked_generated))" || exit $$?; \
+	if ! git diff --quiet || ! git diff --cached --quiet || [ -n "$$untracked" ]; then \
 		echo "Generated files are out of sync. Run 'make generate' and commit the results."; \
-		git --no-pager diff --stat; \
+		git --no-pager status --short; \
 		exit 1; \
 	fi
 
 dev: build ## Regenerate code then build server and client binaries
 
 test: ## Run tests
-	$(GO) test $(GOFLAGS) -timeout $(TEST_TIMEOUT) -race -coverprofile=coverage.out -covermode=atomic $$(go list ./... 2>/dev/null | grep -v /examples/)
+	$(GO) test $(GOFLAGS) $(TEST_FLAGS) -timeout $(TEST_TIMEOUT) -race -coverprofile=coverage.out -covermode=atomic $$($(GO) list ./... | grep -v /examples/)
 
 test-integration: ## Run integration tests with explicit timeout (override with TEST_TIMEOUT=)
-	BOOT_SERVICE_RUN_INTEGRATION=1 $(GO) test $(GOFLAGS) -timeout $(TEST_TIMEOUT) ./pkg/controllers/bootscript -run TestBootLogicWithExistingData -v
+	BOOT_SERVICE_RUN_INTEGRATION=1 $(GO) test $(GOFLAGS) $(TEST_FLAGS) -timeout $(TEST_TIMEOUT) ./pkg/controllers/bootscript -run TestBootLogicWithExistingData -v
 
 test-coverage: test ## Run tests with coverage report
 	$(GO) tool cover -html=coverage.out -o coverage.html
@@ -216,10 +223,10 @@ act-list: ## List all GitHub Actions workflows
 	@echo "Available workflows:"
 	@ls -1 .github/workflows/*.yaml | sed 's/.*\//  - /'
 
-act-test: ## Run GitHub Actions test workflow locally (ubuntu only, stable Go)
+act-test: ## Run GitHub Actions tests locally using the Go version in go.mod
 	@command -v act >/dev/null 2>&1 || { echo "act is not installed. Run 'make act-install' first."; exit 1; }
-	@echo "Note: Testing with ubuntu-latest and stable Go version only (full matrix runs on GitHub)"
-	act push -W .github/workflows/test.yaml --container-architecture linux/amd64 --matrix os:ubuntu-latest --matrix go-version:stable
+	@echo "Using the Go version from go.mod, matching GitHub CI"
+	act push -W .github/workflows/test.yaml --container-architecture linux/amd64
 
 act-build: ## Run GitHub Actions build workflow locally
 	@command -v act >/dev/null 2>&1 || { echo "act is not installed. Run 'make act-install' first."; exit 1; }

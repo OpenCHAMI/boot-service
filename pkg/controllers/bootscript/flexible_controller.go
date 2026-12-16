@@ -64,21 +64,24 @@ func NewFlexibleBootScriptController(bootClient client.Client, config ProviderCo
 			defaultConfig := hsm.DefaultIntegrationConfig()
 			config.HSMConfig = &defaultConfig
 		}
+		hsmConfig := *config.HSMConfig
+		hsmConfig.InvalidateNode = baseController.cache.InvalidateByNodeID
 		var hsmIntegration *hsm.IntegrationService
 		var err error
 		if config.HSMClient == nil {
-			hsmIntegration, err = hsm.NewIntegrationService(*config.HSMConfig, bootClient, logger)
+			hsmIntegration, err = hsm.NewIntegrationService(hsmConfig, bootClient, logger)
 			if err != nil {
 				return nil, err
 			}
 		} else {
-			hsmIntegration, err = hsm.NewIntegrationServiceWithClient(config.HSMClient, *config.HSMConfig, bootClient, logger)
+			hsmIntegration, err = hsm.NewIntegrationServiceWithClient(config.HSMClient, hsmConfig, bootClient, logger)
 			if err != nil {
 				return nil, err
 			}
 		}
 		controller.nodeProvider = hsmIntegration
 		controller.syncProvider = hsmIntegration
+		baseController.missProvider = hsmIntegration
 		logger.Printf("Initialized with HSM provider")
 
 	case "yaml":
@@ -103,44 +106,6 @@ func NewFlexibleBootScriptController(bootClient client.Client, config ProviderCo
 	}
 
 	return controller, nil
-}
-
-// GenerateBootScriptWithFallback generates a boot script with external provider fallback
-func (c *FlexibleBootScriptController) GenerateBootScriptWithFallback(ctx context.Context, identifier string) (string, error) {
-	c.logger.Printf("Generating boot script for identifier: %s (provider: %s)", identifier, c.providerType)
-
-	// First try the standard resolution
-	script, err := c.GenerateBootScript(ctx, identifier, "")
-	if err == nil {
-		return script, nil
-	}
-
-	// If no external provider is configured, return minimal script
-	if c.nodeProvider == nil {
-		c.logger.Printf("Standard resolution failed for %s, no external provider configured: %v", identifier, err)
-		return c.generateMinimalScript(identifier), nil
-	}
-
-	c.logger.Printf("Standard resolution failed for %s, trying %s provider: %v", identifier, c.providerType, err)
-
-	// Try external provider resolution
-	node, err := c.nodeProvider.ResolveNodeByIdentifier(ctx, identifier)
-	if err != nil {
-		c.logger.Printf("%s provider fallback also failed for %s: %v", c.providerType, identifier, err)
-		// Return minimal script as final fallback
-		return c.generateMinimalScript(identifier), nil
-	}
-
-	c.logger.Printf("%s provider resolved node %s for identifier %s", c.providerType, node.Spec.XName, identifier)
-
-	// Now try to generate script with the resolved node
-	script, err = c.GenerateBootScript(ctx, node.Spec.XName, "")
-	if err != nil {
-		c.logger.Printf("Failed to generate script for %s-resolved node %s: %v", c.providerType, node.Spec.XName, err)
-		return c.generateMinimalScript(identifier), nil
-	}
-
-	return script, nil
 }
 
 // StartBackgroundSync starts background synchronization if the provider supports it

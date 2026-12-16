@@ -11,9 +11,116 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-Changes remain under `Unreleased` until they ship in the next tagged release.
+Changes remain marked `Unreleased` until they ship in a tagged release.
 
 ## [Unreleased]
+
+### Added
+
+- Added the public RFC 9727 API catalog at `/.well-known/api-catalog`, generated
+  by Fabrica. Its base URL is fixed at generation time and currently reports
+  `http://localhost:8080`.
+- Added JWT enforcement through Fabrica's generated TokenSmith middleware. With
+  `auth_enabled: true`, the resource and boot parameter APIs require a valid
+  token, while boot scripts and service information stay public. Set both
+  `jwt_issuer` and `jwt_audience` to enforce token targeting. See
+  `docs/AUTHENTICATION.md`.
+- Added `jwks_url` and `--jwks-url`.
+
+### Changed
+
+- Upgraded Fabrica to v0.4.17 and regenerated the service API and client code.
+  The release requires Go 1.27.5, which is also the standalone container build default.
+- New resources get TypeID UIDs such as `node_01h455vb4pex5vsknk084sn02q`.
+  Existing `node-1a2b3c4d` style UIDs are not rewritten and keep working. Clients
+  must treat UIDs as opaque strings.
+- `POST /bmcs` now returns HTTP 400 when `spec` is omitted or `null`; it
+  previously created an empty BMC. Send `"spec": {}` to create one deliberately.
+- Malformed `PUT` bodies now return HTTP 400 even when the resource does not
+  exist, because bodies are parsed before the resource is loaded.
+- The OpenAPI document marks `spec` as required on create requests and documents
+  both UID formats.
+- Adopted Fabrica's feature loader. Storage, metrics, and authentication startup
+  are now generated and selected by `.fabrica.yaml` rather than coded in
+  `main.go`.
+- `/metrics` is now always served on the main listener without authentication.
+  `enable_metrics` now only starts the dedicated listener on `metrics_port`.
+- Metric names now use the `boot_service` namespace instead of `main`, for example
+  `boot_service_http_request_total`.
+- The service reaches its own resource API in process, so those requests no longer
+  appear in access logs or metrics.
+
+### Deprecated
+
+- `enable_auth` and `--enable-auth` in favor of `auth_enabled` and
+  `--auth-enabled`.
+- `jwks_endpoint` and `--jwks-endpoint` in favor of `jwks_url` and `--jwks-url`.
+- `storage_type` and `--storage-type`, which had no effect on storage selection.
+
+### Fixed
+
+- Fixed a race in `PUT`, `PATCH`, and `DELETE` where concurrent writers could
+  pass the same `If-Match` check.
+- `If-None-Match` now uses weak ETag comparison, as required by RFC 9110.
+- Generated clients now escape UIDs as single URL path segments.
+
+### Upgrade Notes
+
+- Back up boot-service data before deploying and plan to roll forward. Fabrica
+  does not consider binaries without dual-format UID parsing, which includes
+  v0.3.3 and earlier, safe rollback targets once TypeIDs are stored. New UIDs
+  are written as soon as the upgraded service creates a resource, with no
+  setting to disable it.
+- Sites with `enable_auth: true` must set `TOKENSMITH_JWKS_URL` or `jwks_url` to
+  start, and clients of the resource and boot parameter APIs must then send
+  tokens. Previously this setting only affected HSM token exchange.
+- Update dashboards and alerts that use `main_http_*` metrics.
+- Restrict `/metrics` at the network layer if it must not be reachable, since it
+  no longer depends on `enable_metrics`.
+- Leave `TOKENSMITH_AUTHZ_MODE` off: `enforce` currently denies every token.
+
+## [v0.3.3] - 2026-10-21
+
+### Added
+
+- Added Podman Quadlet configuration and RPM packaging, with `make rpm-build`
+  and `make rpm-clean` targets.
+
+### Fixed
+
+- Replaced hardcoded version, commit, and build date in service version endpoints
+  and the legacy status version with the running boot-service build metadata.
+- Corrected standalone container and GoReleaser linker flags to populate server
+  and client build metadata.
+
+### Changed
+
+- Upgraded Fabrica to v0.4.13 and regenerated the service API and client code.
+- Raised the minimum Go version and standalone container build default to 1.26.10.
+- Enabled generated ETags and conditional request checks for resource endpoints
+  through the existing conditional request configuration.
+- Switched `/service/status` to Fabrica's public `service`/`status` response and
+  HTTP status mapping. The legacy response remains at `/boot/v1/service/status`
+  when legacy API compatibility is enabled.
+- Build both amd64 v1 and v3 release binaries with distinct archive names; the
+  default container uses v1 for compatibility with ordinary amd64 pulls.
+- Expanded the example configuration with documented settings.
+- Updated Go dependencies, GitHub Actions, and the Dockerfile frontend.
+
+## [v0.3.2] - 2026-08-14
+
+### Added
+
+- Added client token redaction in debug output, with an option to show tokens.
+
+### Changed
+
+- Refreshed HSM node memberships in bulk during node synchronization and replaced
+  the membership cache on each successful refresh.
+- Made node synchronization fail before updating nodes when HSM membership
+  retrieval fails or a compute node has no membership data.
+- Upgraded Fabrica to v0.4.10 and regenerated the service API and client code.
+- Updated build provenance attestation and the Dockerfile frontend.
 
 ## [v0.3.1] - 2026-08-04
 
@@ -161,7 +268,8 @@ Changes remain under `Unreleased` until they ship in the next tagged release.
 - File-backed `BMC`, `BootConfiguration`, and `Node` resource APIs.
 - Legacy BSS-compatible boot endpoints and generated Go client support.
 
-[Unreleased]: https://github.com/OpenCHAMI/boot-service/compare/v0.3.1...HEAD
+[v0.3.3]: https://github.com/OpenCHAMI/boot-service/compare/v0.3.2...HEAD
+[v0.3.2]: https://github.com/OpenCHAMI/boot-service/compare/v0.3.1...v0.3.2
 [v0.3.1]: https://github.com/OpenCHAMI/boot-service/compare/v0.3.0...v0.3.1
 [v0.3.0]: https://github.com/OpenCHAMI/boot-service/compare/v0.2.0...v0.3.0
 [v0.2.0]: https://github.com/OpenCHAMI/boot-service/compare/v0.1.7...v0.2.0
