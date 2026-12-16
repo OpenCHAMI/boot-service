@@ -18,6 +18,7 @@ on:
       - "pkg/apiversion/**"
       - "pkg/resources/register_generated.go"
       - "Makefile"
+      - "scripts/untracked-fabrica-files.sh"
       - "go.mod"
       - "go.sum"
       - ".github/workflows/codegen-check.yaml"
