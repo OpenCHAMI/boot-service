@@ -29,8 +29,8 @@ Changes remain marked `Unreleased` until they ship in a tagged release.
 
 ### Changed
 
-- Upgraded Fabrica to v0.4.16 and regenerated the service API and client code.
-  The release requires Go 1.27.4, which is also the standalone container build default.
+- Upgraded Fabrica to v0.4.17 and regenerated the service API and client code.
+  The release requires Go 1.27.5, which is also the standalone container build default.
 - New resources get TypeID UIDs such as `node_01h455vb4pex5vsknk084sn02q`.
   Existing `node-1a2b3c4d` style UIDs are not rewritten and keep working. Clients
   must treat UIDs as opaque strings.
