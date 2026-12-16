@@ -6,6 +6,7 @@
 package hsm
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -58,9 +59,27 @@ type HSMMembership struct {
 	PartitionName string   `json:"partitionName"`
 }
 
-// HSMEthernetResponse represents the response from HSM ethernet interfaces endpoint
+// HSMEthernetResponse holds interfaces from either supported response shape.
 type HSMEthernetResponse struct { //nolint:revive
 	EthernetInterfaces []HSMEthernetInterface `json:"EthernetInterfaces"`
+}
+
+// UnmarshalJSON accepts the standard SMD array and the wrapped inventory response.
+func (r *HSMEthernetResponse) UnmarshalJSON(data []byte) error {
+	if bytes.HasPrefix(bytes.TrimSpace(data), []byte("[")) {
+		return json.Unmarshal(data, &r.EthernetInterfaces)
+	}
+
+	type wrapped HSMEthernetResponse
+	var response wrapped
+	if err := json.Unmarshal(data, &response); err != nil {
+		return err
+	}
+	if response.EthernetInterfaces == nil {
+		return errors.New("expected an EthernetInterfaces array")
+	}
+	*r = HSMEthernetResponse(response)
+	return nil
 }
 
 // HSMConfig holds configuration for HSM client
@@ -376,10 +395,11 @@ func (c *HSMClient) GetEthernetInterfaces(ctx context.Context) ([]HSMEthernetInt
 		return nil, fmt.Errorf("HSM returned status %d", resp.StatusCode)
 	}
 
-	var interfaces []HSMEthernetInterface
-	if err := json.NewDecoder(resp.Body).Decode(&interfaces); err != nil {
+	var inventory HSMEthernetResponse
+	if err := json.NewDecoder(resp.Body).Decode(&inventory); err != nil {
 		return nil, fmt.Errorf("failed to decode HSM response: %w", err)
 	}
+	interfaces := inventory.EthernetInterfaces
 
 	// Cache the result
 	c.cache.SetEthernet("all_ethernet", interfaces)
@@ -481,12 +501,12 @@ var ErrNotFound = errors.New("not found in HSM")
 // holds only the full list. HSM ignores a filter key it does not know, so a
 // caller checks each interface it gets.
 func (c *HSMClient) FindEthernetInterfaces(ctx context.Context, key, value string) ([]HSMEthernetInterface, error) {
-	var interfaces []HSMEthernetInterface
+	var inventory HSMEthernetResponse
 	path := "/hsm/v2/Inventory/EthernetInterfaces?" + url.Values{key: {value}}.Encode()
-	if err := c.getUncached(ctx, path, &interfaces); err != nil {
+	if err := c.getUncached(ctx, path, &inventory); err != nil {
 		return nil, err
 	}
-	return interfaces, nil
+	return inventory.EthernetInterfaces, nil
 }
 
 // FetchComponentByNID returns the node with a NID, read from HSM uncached.

@@ -8,11 +8,13 @@ package hsm
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"log"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -195,6 +197,59 @@ func TestHSMClient_GetEthernetInterfaces(t *testing.T) {
 	}
 
 	t.Logf("✅ Retrieved %d ethernet interfaces from HSM", len(interfaces))
+}
+
+func TestEthernetInterfaceResponseShapes(t *testing.T) {
+	want := []HSMEthernetInterface{{
+		MACAddress: "00:1B:63:84:45:E6", ComponentID: "x1000c0s0b0n0", Type: "Node",
+	}}
+	tests := []struct {
+		name string
+		body string
+		want []HSMEthernetInterface
+	}{
+		{"smd array", `[{"MACAddress":"00:1B:63:84:45:E6","ComponentID":"x1000c0s0b0n0","Type":"Node"}]`, want},
+		{"wrapped inventory", `{"EthernetInterfaces":[{"MACAddress":"00:1B:63:84:45:E6","ComponentID":"x1000c0s0b0n0","Type":"Node"}]}`, want},
+		{"empty array", `[]`, []HSMEthernetInterface{}},
+		{"empty wrapped inventory", `{"EthernetInterfaces":[]}`, []HSMEthernetInterface{}},
+		{"missing inventory", `{"error":"unavailable"}`, nil},
+		{"null wrapped inventory", `{"EthernetInterfaces":null}`, nil},
+		{"null body", `null`, nil},
+		{"wrong field type", `{"EthernetInterfaces":{}}`, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/hsm/v2/Inventory/EthernetInterfaces" {
+					t.Errorf("unexpected request path %q", r.URL.Path)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, tt.body)
+			}))
+			defer server.Close()
+
+			config := DefaultHSMConfig()
+			config.BaseURL = server.URL
+			client, err := NewHSMClient(config, log.New(io.Discard, "", 0))
+			if err != nil {
+				t.Fatal(err)
+			}
+			all, allErr := client.GetEthernetInterfaces(t.Context())
+			filtered, filteredErr := client.FindEthernetInterfaces(t.Context(), "MACAddress", want[0].MACAddress)
+			if tt.want == nil {
+				if allErr == nil || filteredErr == nil {
+					t.Fatalf("invalid inventory must fail in both paths: list=%v, lookup=%v", allErr, filteredErr)
+				}
+				return
+			}
+			if allErr != nil || filteredErr != nil {
+				t.Fatalf("valid inventory rejected: list=%v, lookup=%v", allErr, filteredErr)
+			}
+			if !slices.Equal(all, tt.want) || !slices.Equal(filtered, tt.want) {
+				t.Fatalf("list=%+v, lookup=%+v, want %+v", all, filtered, tt.want)
+			}
+		})
+	}
 }
 
 func TestHSMClient_GetMembershipsRefreshesCache(t *testing.T) {
