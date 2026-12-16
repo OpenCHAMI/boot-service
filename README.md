@@ -147,15 +147,23 @@ When `enable_legacy_api: true`, legacy BSS-compatible routes are available at `/
 - `GET /boot/v1/bootparameters`
 - `POST /boot/v1/bootparameters`
 - `PUT /boot/v1/bootparameters`
+- `PATCH /boot/v1/bootparameters`
 - `DELETE /boot/v1/bootparameters`
 - `GET /boot/v1/service/status`
 - `GET /boot/v1/service/version`
 
 When legacy API is disabled, only the modern endpoints at root paths are available.
 
-**Important:** Modern and legacy boot endpoints use the same handler logic and support
-the same features. The `profile` query parameter is ignored and the controller always
-auto-resolves the best matching boot configuration by score and priority.
+The legacy PATCH accepts a BSS boot-parameters object with `hosts`, `macs`, or
+`nids` as selectors and at least one nonempty `kernel`, `initrd`, or `params`
+value. It updates the supplied fields on matching boot configurations and
+preserves other fields. Legacy DELETE accepts the same selectors in a JSON body.
+Existing query selectors take precedence when supplied. Both operations act on
+whole boot configurations. A change to a shared configuration affects every
+node it targets.
+
+The `profile` query parameter is ignored and the controller always auto-resolves
+the best matching boot configuration by score and priority.
 
 ### Boot Profiles
 
@@ -168,7 +176,7 @@ See `docs/PROFILES.md` for the full model and examples.
 
 ### Authentication and HSM Integration
 
-- `auth_enabled: true` requires a valid JWT on the resource and boot parameter APIs, and needs `tokensmith_url` and a JWKS URL to start; see `docs/AUTHENTICATION.md` for what it does not yet check
+- `auth_enabled: true` requires a valid JWT on protected APIs. Configure `tokensmith_url`, a JWKS URL, and the expected `jwt_issuer` and `jwt_audience`. See [Authentication](docs/AUTHENTICATION.md).
 - Boot scripts stay public because nodes request them before they can hold a token
 - Supplying `hsm_url` enables HSM-backed node lookups
 - If both `auth_enabled: true` and `tokensmith_url` are set, the server can exchange a bootstrap token for short-lived HSM service tokens

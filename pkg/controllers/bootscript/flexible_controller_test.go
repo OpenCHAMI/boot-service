@@ -81,9 +81,13 @@ nodes:
 // createMockBootService creates a mock boot service for testing
 func createMockBootService(t *testing.T) *httptest.Server { //nolint:revive
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { //nolint:revive
-		// Mock boot service always returns "not found" so fallback is tested
-		w.WriteHeader(http.StatusNotFound)
-		w.Write([]byte(`{"error": "node not found"}`)) //nolint:errcheck
+		// List endpoints return a successful empty collection before discovery.
+		if r.Method == http.MethodGet && (r.URL.Path == "/nodes" || r.URL.Path == "/bootconfigurations") {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte("[]"))
+			return
+		}
+		http.NotFound(w, r)
 	}))
 }
 

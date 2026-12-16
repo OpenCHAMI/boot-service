@@ -61,18 +61,18 @@ func newTestIssuer(t *testing.T) *testIssuer {
 
 func (i *testIssuer) token(t *testing.T, key *rsa.PrivateKey, subject string, expires time.Time) string {
 	t.Helper()
-	return i.tokenFor(t, key, subject, "test-issuer", "boot-service", expires)
+	return i.tokenFor(t, key, subject, "test-issuer", jwt.ClaimStrings{"boot-service"}, expires)
 }
 
 // tokenFor carries the full claim set TokenSmith's middleware requires.
-func (i *testIssuer) tokenFor(t *testing.T, key *rsa.PrivateKey, subject, issuer, audience string, expires time.Time) string {
+func (i *testIssuer) tokenFor(t *testing.T, key *rsa.PrivateKey, subject, issuer string, audiences jwt.ClaimStrings, expires time.Time) string {
 	t.Helper()
 	now := time.Now()
 	claims := &token.TSClaims{
 		RegisteredClaims: jwt.RegisteredClaims{
 			Issuer:    issuer,
 			Subject:   subject,
-			Audience:  []string{audience},
+			Audience:  audiences,
 			ExpiresAt: jwt.NewNumericDate(expires),
 			NotBefore: jwt.NewNumericDate(now.Add(-2 * time.Hour)),
 			IssuedAt:  jwt.NewNumericDate(now.Add(-2 * time.Hour)),
@@ -102,15 +102,24 @@ func (i *testIssuer) valid(t *testing.T) string {
 // generated feature loader and real token validation.
 func newServerRouterForTest(t *testing.T, authEnabled bool, jwksURL string) http.Handler {
 	t.Helper()
+	cfg := DefaultConfig()
+	cfg.AuthEnabled = authEnabled
+	if authEnabled {
+		cfg.JWTIssuer = "test-issuer"
+		cfg.JWTAudience = "boot-service"
+	}
+	return newServerRouterWithConfigForTest(t, cfg, jwksURL)
+}
+
+func newServerRouterWithConfigForTest(t *testing.T, cfg *Config, jwksURL string) http.Handler {
+	t.Helper()
 	registerResourcePrefixesForTest(t)
 	t.Setenv(jwksURLEnv, jwksURL)
 
-	cfg := DefaultConfig()
-	cfg.AuthEnabled = authEnabled
 	cfg.EnableLegacyAPI = true
 	cfg.DataDir = filepath.Join(t.TempDir(), "data")
 
-	features, err := loadGeneratedFeatures(context.Background(), cfg)
+	features, err := loadServerFeatures(context.Background(), cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -222,18 +231,52 @@ func TestTokenValidation(t *testing.T) {
 	}
 }
 
-// The generated authentication checks signatures and claims but not who a token
-// was issued for or by, so a token minted for another service is accepted here.
-// rejectUnenforcedAuthSettings exists because of this. If this test starts
-// failing after a Fabrica upgrade, the checks work: configure them, remove the
-// rejection, and delete this test.
-func TestTokensForOtherAudiencesAreAcceptedKnownLimitation(t *testing.T) {
+func TestProtectedRoutesRequireConfiguredTokenTarget(t *testing.T) {
 	issuer := newTestIssuer(t)
 	router := newServerRouterForTest(t, true, issuer.jwksURL)
 
-	foreign := issuer.tokenFor(t, issuer.key, "someone", "another-issuer", "another-service", time.Now().Add(time.Hour))
-	if response := requestForTest(router, http.MethodGet, "/nodes", "", foreign); response.Code != http.StatusOK {
-		t.Fatalf("got HTTP %d: %s", response.Code, response.Body)
+	for _, tc := range []struct {
+		name      string
+		issuer    string
+		audiences jwt.ClaimStrings
+		want      int
+	}{
+		{name: "wrong issuer", issuer: "another-issuer", audiences: jwt.ClaimStrings{"boot-service"}, want: http.StatusUnauthorized},
+		{name: "wrong audience", issuer: "test-issuer", audiences: jwt.ClaimStrings{"another-service"}, want: http.StatusUnauthorized},
+		{name: "missing issuer", audiences: jwt.ClaimStrings{"boot-service"}, want: http.StatusUnauthorized},
+		{name: "missing audience", issuer: "test-issuer", want: http.StatusUnauthorized},
+		{name: "matching audience", issuer: "test-issuer", audiences: jwt.ClaimStrings{"boot-service"}, want: http.StatusOK},
+		{name: "matching audience in list", issuer: "test-issuer", audiences: jwt.ClaimStrings{"another-service", "boot-service"}, want: http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			signed := issuer.tokenFor(t, issuer.key, "operator", tc.issuer, tc.audiences, time.Now().Add(time.Hour))
+			for _, path := range []string{"/nodes", "/bootparameters", "/boot/v1/bootparameters"} {
+				w := requestForTest(router, http.MethodGet, path, "", signed)
+				if w.Code != tc.want {
+					t.Errorf("GET %s returned HTTP %d, want %d: %s", path, w.Code, tc.want, w.Body)
+				}
+			}
+		})
+	}
+}
+
+func TestLegacyAuthConfigurationStillRequiresValidSignature(t *testing.T) {
+	issuer := newTestIssuer(t)
+	cfg := DefaultConfig()
+	cfg.AuthEnabled = true
+	router := newServerRouterWithConfigForTest(t, cfg, issuer.jwksURL)
+
+	for _, tc := range []struct {
+		token string
+		want  int
+	}{
+		{token: issuer.valid(t), want: http.StatusOK},
+		{want: http.StatusUnauthorized},
+	} {
+		w := requestForTest(router, http.MethodGet, "/nodes", "", tc.token)
+		if w.Code != tc.want {
+			t.Errorf("GET /nodes returned HTTP %d, want %d: %s", w.Code, tc.want, w.Body)
+		}
 	}
 }
 
@@ -293,7 +336,7 @@ func TestStartupRefusesAuthenticationWithoutJWKSURL(t *testing.T) {
 	cfg.AuthEnabled = true
 	cfg.DataDir = filepath.Join(t.TempDir(), "data")
 
-	features, err := loadGeneratedFeatures(context.Background(), cfg)
+	features, err := loadServerFeatures(context.Background(), cfg)
 	if err == nil {
 		features.Close()
 		t.Fatal("expected authentication without a JWKS URL to fail closed")
@@ -339,45 +382,34 @@ func TestMetricsAreServedOnBothListeners(t *testing.T) {
 	}
 }
 
-// The generated authentication maps only the token subject to a principal, and
-// AuthZ evaluates roles alone, so enforce mode denies every token whatever the
-// policy says. It fails closed and leaves booting alone. If this test starts
-// failing after a Fabrica upgrade, roles reach AuthZ: extend it to cover real
-// grants and update docs/AUTHENTICATION.md.
-func TestAuthZEnforceModeDeniesEveryTokenKnownLimitation(t *testing.T) {
-	issuer := newTestIssuer(t)
-	t.Setenv("TOKENSMITH_AUTHZ_MODE", "enforce")
-	t.Setenv("TOKENSMITH_CASBIN_MODEL", "../../authz/model.conf")
-	t.Setenv("TOKENSMITH_CASBIN_POLICY", "../../authz/policy.csv")
-	t.Setenv("TOKENSMITH_CASBIN_GROUPING", "../../authz/grouping.csv")
-	router := newServerRouterForTest(t, true, issuer.jwksURL)
-
-	for _, path := range []string{"/nodes", "/bootparameters", "/boot/v1/bootparameters"} {
-		response := requestForTest(router, http.MethodGet, path, "", issuer.valid(t))
-		if response.Code != http.StatusForbidden {
-			t.Fatalf("GET %s returned HTTP %d: %s", path, response.Code, response.Body)
-		}
-		// Denials report the object checked, which must be what the policy names.
-		var denial struct {
-			Input struct {
-				Object string `json:"object"`
-			} `json:"input"`
-		}
-		if err := json.Unmarshal(response.Body.Bytes(), &denial); err != nil {
-			t.Fatal(err)
-		}
-		if denial.Input.Object != path {
-			t.Fatalf("GET %s was checked as object %q", path, denial.Input.Object)
-		}
-	}
-
-	if response := requestForTest(router, http.MethodGet, "/bootscript?mac=aa:bb:cc:dd:ee:ff", "", ""); response.Code != http.StatusOK {
-		t.Fatalf("booting must not depend on AuthZ, got HTTP %d", response.Code)
+func TestStartupRejectsPartialTargetAndUnsupportedRoleEnforcement(t *testing.T) {
+	for _, tc := range []struct {
+		name, issuer, audience, mode, message string
+	}{
+		{name: "issuer only", issuer: "test-issuer", message: "set both jwt_issuer and jwt_audience"},
+		{name: "audience only", audience: "boot-service", message: "set both jwt_issuer and jwt_audience"},
+		{name: "blank audience", issuer: "test-issuer", audience: "  ", message: "set both jwt_issuer and jwt_audience"},
+		{name: "role enforcement", mode: " Enforce ", message: "TOKENSMITH_AUTHZ_MODE=enforce is unsupported"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("TOKENSMITH_AUTHZ_MODE", tc.mode)
+			cfg := DefaultConfig()
+			cfg.AuthEnabled = true
+			cfg.JWTIssuer, cfg.JWTAudience = tc.issuer, tc.audience
+			features, err := loadServerFeatures(context.Background(), cfg)
+			if err == nil {
+				features.Close()
+				t.Fatal("expected server startup to reject configuration")
+			}
+			if !strings.Contains(err.Error(), tc.message) {
+				t.Fatalf("startup error = %v, want %q", err, tc.message)
+			}
+		})
 	}
 }
 
-// Enforce mode cannot admit anyone yet, so check the checked-in policy against
-// the authorizer directly.
+// Runtime enforcement stays disabled while generated principal mapping has no
+// roles. Validate the policy directly to protect its future use.
 func TestCheckedInPolicyCoversBootParameters(t *testing.T) {
 	authorizer, err := engine.NewBuilder().
 		WithModelPath("../../authz/model.conf").

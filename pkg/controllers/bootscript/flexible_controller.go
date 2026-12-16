@@ -64,15 +64,17 @@ func NewFlexibleBootScriptController(bootClient client.Client, config ProviderCo
 			defaultConfig := hsm.DefaultIntegrationConfig()
 			config.HSMConfig = &defaultConfig
 		}
+		hsmConfig := *config.HSMConfig
+		hsmConfig.InvalidateNode = baseController.cache.InvalidateByNodeID
 		var hsmIntegration *hsm.IntegrationService
 		var err error
 		if config.HSMClient == nil {
-			hsmIntegration, err = hsm.NewIntegrationService(*config.HSMConfig, bootClient, logger)
+			hsmIntegration, err = hsm.NewIntegrationService(hsmConfig, bootClient, logger)
 			if err != nil {
 				return nil, err
 			}
 		} else {
-			hsmIntegration, err = hsm.NewIntegrationServiceWithClient(config.HSMClient, *config.HSMConfig, bootClient, logger)
+			hsmIntegration, err = hsm.NewIntegrationServiceWithClient(config.HSMClient, hsmConfig, bootClient, logger)
 			if err != nil {
 				return nil, err
 			}

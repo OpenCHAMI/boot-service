@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	apiv1 "github.com/openchami/boot-service/apis/boot.openchami.io/v1"
+	"github.com/openchami/boot-service/internal/nodeinventory"
 	"github.com/openchami/boot-service/pkg/client"
 	"github.com/openchami/fabrica/pkg/resource"
 )
@@ -25,6 +26,48 @@ type fakeProvider struct {
 	node  *apiv1.Node
 	err   error
 	asked []string
+}
+
+func TestHSMFallbackSkipsWithdrawnNodesAndAllowsMACReuse(t *testing.T) {
+	const (
+		withdrawn   = "x1000c0s0b0n0"
+		replacement = "x1000c0s0b0n1"
+		bootMAC     = "52:54:00:00:00:01"
+	)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/nodes":
+			writeJSONResponse(t, w, []apiv1.Node{{
+				Metadata: resource.Metadata{Annotations: map[string]string{
+					nodeinventory.SourceAnnotation: "example-smd",
+					nodeinventory.StateAnnotation:  nodeinventory.Absent,
+				}},
+				Spec: apiv1.NodeSpec{XName: withdrawn, BootMAC: bootMAC},
+			}})
+		case "/bootconfigurations":
+			writeJSONResponse(t, w, []apiv1.BootConfiguration{})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	bootClient, err := client.NewClient(server.URL, server.Client(), client.DefaultLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	controller := NewBootScriptController(*bootClient, log.New(io.Discard, "", 0))
+	provider := &fakeProvider{node: &apiv1.Node{Spec: apiv1.NodeSpec{XName: withdrawn, BootMAC: bootMAC}}}
+	controller.missProvider = provider
+
+	script, err := controller.GenerateBootScript(t.Context(), bootMAC, "")
+	if err != nil || !strings.Contains(script, "Node resolution failed") {
+		t.Fatalf("stale fallback revived withdrawn node: %s (%v)", script, err)
+	}
+	provider.node.Spec.XName = replacement
+	script, err = controller.GenerateBootScript(t.Context(), bootMAC, "")
+	if err != nil || !strings.Contains(script, "found node "+bootMAC) {
+		t.Fatalf("fresh HSM replacement could not reuse the MAC: %s (%v)", script, err)
+	}
 }
 
 func (f *fakeProvider) ResolveNodeByIdentifier(_ context.Context, identifier string) (*apiv1.Node, error) {

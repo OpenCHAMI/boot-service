@@ -22,13 +22,15 @@ Changes remain marked `Unreleased` until they ship in a tagged release.
   `http://localhost:8080`.
 - Added JWT enforcement through Fabrica's generated TokenSmith middleware. With
   `auth_enabled: true`, the resource and boot parameter APIs require a valid
-  token, while boot scripts and service information stay public. Issuer and
-  audience are not yet checked; see `docs/AUTHENTICATION.md`.
+  token, while boot scripts and service information stay public. Set both
+  `jwt_issuer` and `jwt_audience` to enforce token targeting. See
+  `docs/AUTHENTICATION.md`.
 - Added `jwks_url` and `--jwks-url`.
 
 ### Changed
 
-- Upgraded Fabrica to v0.4.15 and regenerated the service API and client code.
+- Upgraded Fabrica to v0.4.16 and regenerated the service API and client code.
+  The release requires Go 1.27.4, which is also the standalone container build default.
 - New resources get TypeID UIDs such as `node_01h455vb4pex5vsknk084sn02q`.
   Existing `node-1a2b3c4d` style UIDs are not rewritten and keep working. Clients
   must treat UIDs as opaque strings.

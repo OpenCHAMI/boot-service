@@ -143,6 +143,14 @@ tokensmith_refresh_skew_sec: 120
 # Env var: BOOT_SERVICE_JWKS_URL
 #jwks_url: ""
 
+# Inbound JWT issuer and audience. Set both to match the claims in tokens
+# issued for this boot-service API.
+#
+# Flags:    --jwt-issuer, --jwt-audience
+# Env vars: BOOT_SERVICE_JWT_ISSUER, BOOT_SERVICE_JWT_AUDIENCE
+#jwt_issuer: "https://tokensmith.example.com"
+#jwt_audience: "boot-service"
+
 # -------------------------------------------------------------------------
 # Hardware State Manager (HSM) Configuration
 # -------------------------------------------------------------------------
@@ -153,6 +161,13 @@ tokensmith_refresh_skew_sec: 120
 # Flag:    --hsm-url
 # Env var: BOOT_SERVICE_HSM_URL
 hsm_url: "http://smd:27779"
+
+# Stable identity of this SMD inventory. Enable automatic node withdrawal by
+# setting it, then retain it when changing the URL for the same inventory.
+# hsm_source_id: "site-a-smd"
+#
+# Explicitly adopt only reviewed preexisting Node resource UIDs.
+# hsm_adopt_node_uids: []
 
 # Enable background synchronization with HSM.  When false, the service will
 # not attempt periodic pulls from HSM.

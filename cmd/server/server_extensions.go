@@ -49,6 +49,8 @@ func newBootRoutes(config Config, hsmClient *hsm.HSMClient, ctx context.Context)
 		hsmIntegrationConfig.HSMConfig.Timeout = 30 * time.Second
 		hsmIntegrationConfig.SyncEnabled = config.HSMSyncEnabled
 		hsmIntegrationConfig.SyncInterval = time.Duration(config.HSMSyncInterval) * time.Minute
+		hsmIntegrationConfig.SourceID = config.HSMSourceID
+		hsmIntegrationConfig.AdoptNodeUIDs = config.HSMAdoptNodeUIDs
 
 		providerConfig := bootscript.ProviderConfig{
 			Type:      "hsm",

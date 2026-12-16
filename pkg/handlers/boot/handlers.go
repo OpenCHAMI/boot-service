@@ -73,7 +73,9 @@ func (h *Handler) RegisterModernPublicRoutes(r chi.Router) {
 // boot configuration. They expose the same data as /bootconfigurations and must
 // receive the same protection, or they would bypass it.
 func (h *Handler) RegisterModernProtectedRoutes(r chi.Router) {
-	registerBootParameterRoutes(r, h, "/bootparameters")
+	const path = "/bootparameters"
+	registerBootParameterRoutes(r, h, path)
+	r.Delete(path, h.DeleteBootParameters)
 }
 
 // RegisterLegacyRoutes registers every legacy BSS API route at /boot/v1 on r.
@@ -94,7 +96,10 @@ func (h *Handler) RegisterLegacyPublicRoutes(r chi.Router) {
 // RegisterLegacyProtectedRoutes is the /boot/v1 counterpart of
 // RegisterModernProtectedRoutes.
 func (h *Handler) RegisterLegacyProtectedRoutes(r chi.Router) {
-	registerBootParameterRoutes(r, h, "/boot/v1/bootparameters")
+	const path = "/boot/v1/bootparameters"
+	registerBootParameterRoutes(r, h, path)
+	r.Patch(path, h.patchLegacyBootParameters)
+	r.Delete(path, h.deleteLegacyBootParameters)
 }
 
 // registerBootParameterRoutes uses flat patterns rather than a chi subrouter:
@@ -104,7 +109,6 @@ func registerBootParameterRoutes(r chi.Router, h *Handler, path string) {
 	r.Get(path, h.GetBootParameters)
 	r.Post(path, h.CreateBootParameters)
 	r.Put(path, h.UpdateBootParameters)
-	r.Delete(path, h.DeleteBootParameters)
 }
 
 // GetBootParameters handles GET /bootparameters and GET /boot/v1/bootparameters
@@ -151,8 +155,8 @@ func (h *Handler) GetBootParameters(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) CreateBootParameters(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
-	var req BootParametersRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	req, err := decodeLegacyBootParametersRequest(r.Body)
+	if err != nil {
 		h.writeError(w, http.StatusBadRequest, "Invalid request format", err.Error())
 		return
 	}
@@ -189,8 +193,8 @@ func (h *Handler) CreateBootParameters(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) UpdateBootParameters(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
-	var req BootParametersRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	req, err := decodeLegacyBootParametersRequest(r.Body)
+	if err != nil {
 		h.writeError(w, http.StatusBadRequest, "Invalid request format", err.Error())
 		return
 	}
@@ -252,19 +256,23 @@ func (h *Handler) UpdateBootParameters(w http.ResponseWriter, r *http.Request) {
 
 // DeleteBootParameters handles DELETE /bootparameters and DELETE /boot/v1/bootparameters
 func (h *Handler) DeleteBootParameters(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-
-	// Parse query parameters to identify which configurations to delete
-	host := r.URL.Query().Get("host")
-	mac := r.URL.Query().Get("mac")
-	nid := r.URL.Query().Get("nid")
-	name := r.URL.Query().Get("name")
-
-	if host == "" && mac == "" && nid == "" && name == "" {
+	identifiers := bootParameterQueryIdentifiers(r)
+	if len(identifiers) == 0 {
 		h.writeError(w, http.StatusBadRequest, "Missing identifier", "At least one identifier (host, mac, nid, or name) must be provided")
 		return
 	}
+	h.deleteMatchingBootParameters(w, r, func(config apiv1.BootConfiguration) bool {
+		return h.configMatchesIdentifiers(config, identifiers)
+	})
+}
 
+func bootParameterQueryIdentifiers(r *http.Request) []string {
+	query := r.URL.Query()
+	return ParseNodeIdentifiersFromQuery(query.Get("host"), query.Get("mac"), query.Get("nid"), query.Get("name"))
+}
+
+func (h *Handler) deleteMatchingBootParameters(w http.ResponseWriter, r *http.Request, matches func(apiv1.BootConfiguration) bool) {
+	ctx := r.Context()
 	// Get all configurations and filter by identifiers
 	configs, err := h.client.GetBootConfigurations(ctx)
 	if err != nil {
@@ -272,17 +280,13 @@ func (h *Handler) DeleteBootParameters(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	identifiers := ParseNodeIdentifiersFromQuery(host, mac, nid, name)
-	matchingConfigs := h.filterConfigurationsByIdentifiers(configs, identifiers)
-
-	if len(matchingConfigs) == 0 {
-		h.writeError(w, http.StatusNotFound, "No matching boot parameters found", "")
-		return
-	}
-
-	// Delete all matching configurations
 	var deletedConfigs []BootParameters
-	for _, config := range matchingConfigs {
+	found := false
+	for _, config := range configs {
+		if !matches(config) {
+			continue
+		}
+		found = true
 		err := h.client.DeleteBootConfiguration(ctx, config.Metadata.UID)
 		if err != nil {
 			h.logger.Printf("Warning: Failed to delete configuration %s: %v", config.Metadata.UID, err)
@@ -290,6 +294,10 @@ func (h *Handler) DeleteBootParameters(w http.ResponseWriter, r *http.Request) {
 		}
 		legacyParam := ConvertBootConfigurationToLegacy(&config)
 		deletedConfigs = append(deletedConfigs, legacyParam)
+	}
+	if !found {
+		h.writeError(w, http.StatusNotFound, "No matching boot parameters found", "")
+		return
 	}
 
 	response := BootParametersResponse{

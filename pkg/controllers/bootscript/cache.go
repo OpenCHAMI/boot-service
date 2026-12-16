@@ -23,6 +23,7 @@ type ScriptCache struct {
 	mu      sync.RWMutex
 	entries map[string]*CacheEntry
 	ttl     time.Duration
+	epoch   uint64
 }
 
 // NewScriptCache creates a new script cache with the specified TTL
@@ -40,29 +41,40 @@ func NewScriptCache(ttl time.Duration) *ScriptCache {
 
 // Get retrieves a cached script if it exists and is not expired
 func (c *ScriptCache) Get(cacheKey string) (string, bool) {
+	script, found, _ := c.get(cacheKey)
+	return script, found
+}
+
+func (c *ScriptCache) get(cacheKey string) (string, bool, uint64) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 
 	entry, exists := c.entries[cacheKey]
-	if !exists {
-		return "", false
+	if !exists || time.Now().After(entry.ExpiresAt) {
+		return "", false, c.epoch
 	}
 
-	// Check if entry has expired
-	if time.Now().After(entry.ExpiresAt) {
-		// Entry expired, remove it
-		delete(c.entries, cacheKey)
-		return "", false
-	}
-
-	return entry.Script, true
+	return entry.Script, true, c.epoch
 }
 
 // Set stores a script in the cache
 func (c *ScriptCache) Set(cacheKey, script, nodeID, configID string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.set(cacheKey, script, nodeID, configID)
+}
 
+// setIfCurrent keeps an in-flight request from repopulating the cache after
+// the sync withdrew a node.
+func (c *ScriptCache) setIfCurrent(epoch uint64, cacheKey, script, nodeID, configID string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.epoch == epoch {
+		c.set(cacheKey, script, nodeID, configID)
+	}
+}
+
+func (c *ScriptCache) set(cacheKey, script, nodeID, configID string) {
 	now := time.Now()
 	entry := &CacheEntry{
 		Script:      script,
@@ -87,6 +99,7 @@ func (c *ScriptCache) Invalidate(cacheKey string) {
 func (c *ScriptCache) InvalidateByNodeID(nodeID string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.epoch++
 
 	for key, entry := range c.entries {
 		if entry.NodeID == nodeID {
@@ -112,6 +125,7 @@ func (c *ScriptCache) Clear() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
+	c.epoch++
 	c.entries = make(map[string]*CacheEntry)
 }
 
