@@ -222,6 +222,7 @@ func (s *IntegrationService) syncNode(ctx context.Context, comp HSMComponent, ma
 			return false, fmt.Errorf("failed to create node %s: %w", comp.ID, err)
 		}
 		s.logger.Printf("Created node %s from HSM", comp.ID)
+		s.invalidate(comp.ID)
 		return true, nil
 	}
 
@@ -242,7 +243,16 @@ func (s *IntegrationService) syncNode(ctx context.Context, comp HSMComponent, ma
 		return false, fmt.Errorf("failed to update node %s: %w", comp.ID, err)
 	}
 	s.logger.Printf("Updated node %s from HSM", comp.ID)
+	s.invalidate(comp.ID)
 	return true, nil
+}
+
+// invalidate tells the bootscript controller that a node's record changed,
+// so neither a cached script nor its in-memory node snapshot outlives it.
+func (s *IntegrationService) invalidate(xname string) {
+	if s.invalidateNode != nil {
+		s.invalidateNode(xname)
+	}
 }
 
 func (s *IntegrationService) inventoryAnnotations(state string) map[string]string {
@@ -289,9 +299,7 @@ func (s *IntegrationService) withdrawMissingNodes(ctx context.Context, nodes []v
 			result = errors.Join(result, fmt.Errorf("withdrawing SMD-owned node %s: %w", node.Spec.XName, err))
 			continue
 		}
-		if s.invalidateNode != nil {
-			s.invalidateNode(node.Spec.XName)
-		}
+		s.invalidate(node.Spec.XName)
 		withdrawn++
 	}
 	return withdrawn, result

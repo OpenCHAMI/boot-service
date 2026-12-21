@@ -385,6 +385,7 @@ func newRouter(config Config, features *generatedFeatureSet, boot *bootRoutes) c
 		if config.AuthEnabled && config.JWTIssuer != "" && config.JWTAudience != "" {
 			protected.Use(requireTokenTarget(config.JWTIssuer, config.JWTAudience))
 		}
+		protected.Use(boot.invalidateOnWrite)
 		RegisterGeneratedRoutes(protected)
 		boot.registerProtected(protected)
 	})

@@ -13,10 +13,10 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	apiv1 "github.com/openchami/boot-service/apis/boot.openchami.io/v1"
-	"github.com/openchami/boot-service/internal/nodeinventory"
 	"github.com/openchami/boot-service/pkg/client"
 	"github.com/openchami/boot-service/pkg/validation"
 )
@@ -30,6 +30,9 @@ type BootScriptController struct { //nolint:revive
 	// missProvider, when set, resolves a node at its source after the node
 	// store has no match, so a node added there since the last sync resolves.
 	missProvider NodeProvider
+
+	invOnce sync.Once
+	inv     *inventory
 }
 
 // NewBootScriptController creates a new controller instance
@@ -79,7 +82,19 @@ func (c *BootScriptController) GenerateBootScript(ctx context.Context, identifie
 
 	// Parse and resolve node identifier
 	nodeID := c.parseNodeIdentifier(identifier)
-	node, withdrawn, err := c.resolveNode(ctx, nodeID)
+	snap, err := c.inventory().get(ctx, epoch, false)
+	if err != nil {
+		return c.generateErrorScript(fmt.Sprintf("Node resolution failed: %v", err)), nil
+	}
+	node, withdrawn, err := c.resolveNode(snap, nodeID)
+	if errors.Is(err, errNodeNotFound) {
+		// Not in a snapshot up to the TTL old: look again in one at most a
+		// second old, so a node stored a moment ago is found.
+		if fresh, ferr := c.inventory().get(ctx, epoch, true); ferr == nil && fresh != snap {
+			snap = fresh
+			node, withdrawn, err = c.resolveNode(snap, nodeID)
+		}
+	}
 	stored := err == nil
 	if errors.Is(err, errNodeNotFound) && c.missProvider != nil {
 		if candidate, missErr := c.missProvider.ResolveNodeByIdentifier(ctx, identifier); missErr == nil {
@@ -95,7 +110,7 @@ func (c *BootScriptController) GenerateBootScript(ctx context.Context, identifie
 	}
 
 	// Find best matching configuration
-	config, err := c.findBootConfiguration(ctx, node, profile)
+	config, err := c.findBootConfiguration(snap.configs, node, profile)
 	if err != nil {
 		c.logger.Printf("No configuration found for node %s: %v", node.Spec.XName, err)
 		// Return minimal script for nodes without configuration
@@ -143,50 +158,65 @@ func (c *BootScriptController) parseNodeIdentifier(identifier string) NodeIdenti
 	return NodeIdentifier{Value: identifier, Type: IdentifierUnknown}
 }
 
-// resolveNode finds a node based on the identifier
-func (c *BootScriptController) resolveNode(ctx context.Context, identifier NodeIdentifier) (*apiv1.Node, map[string]struct{}, error) {
-	// Get all nodes
+// resolveNode finds a node based on the identifier, in an indexed snapshot
+// of the node store. withdrawn lists nodes an HSM sync has withdrawn, so a
+// live lookup after a miss does not bring one back.
+func (c *BootScriptController) resolveNode(snap *inventorySnapshot, identifier NodeIdentifier) (*apiv1.Node, map[string]struct{}, error) {
+	var nid int32
+	inRange := true
+	if identifier.Type == IdentifierNID {
+		// NIDs are int32. Parse at that size so a larger number is not found
+		// rather than wrapped around onto another node's NID.
+		v, err := strconv.ParseInt(identifier.Value, 10, 32)
+		nid, inRange = int32(v), err == nil
+	}
+	if inRange {
+		if n, ok := snap.lookup(identifier, nid); ok {
+			return n, nil, nil
+		}
+	}
+	return nil, snap.withdrawn, fmt.Errorf("%w for identifier %s", errNodeNotFound, identifier.Value)
+}
+
+// inventory returns the controller's snapshot loader, made on first use.
+func (c *BootScriptController) inventory() *inventory {
+	c.invOnce.Do(func() {
+		if c.inv == nil {
+			c.inv = &inventory{ttl: DefaultInventoryTTL, load: c.loadInventory}
+		}
+	})
+	return c.inv
+}
+
+// loadInventory lists every node and boot configuration once.
+//
+// A node is resolved even when the configurations cannot be listed: it then
+// gets the default network boot script, as it did before the snapshot, and
+// the snapshot is kept only as long as after a lookup miss, so the
+// configurations are tried again soon.
+func (c *BootScriptController) loadInventory(ctx context.Context) (*inventorySnapshot, error) {
 	nodes, err := c.client.GetNodes(ctx)
 	if err != nil {
-		return nil, nil, fmt.Errorf("getting nodes: %w", err)
+		return nil, fmt.Errorf("getting nodes: %w", err)
 	}
-
-	// Search for matching node
-	var withdrawn map[string]struct{}
-	for _, nodeItem := range nodes {
-		if nodeinventory.Withdrawn(&nodeItem) {
-			if withdrawn == nil {
-				withdrawn = make(map[string]struct{})
-			}
-			withdrawn[nodeItem.Spec.XName] = struct{}{}
-			continue
-		}
-		var match bool
-		switch identifier.Type {
-		case IdentifierXName:
-			match = nodeItem.Spec.XName == identifier.Value
-		case IdentifierNID:
-			nid, _ := strconv.Atoi(identifier.Value)
-			match = int(nodeItem.Spec.NID) == nid
-		case IdentifierMAC:
-			match = strings.EqualFold(nodeItem.Spec.BootMAC, identifier.Value)
-		}
-		if match {
-			return &nodeItem, nil, nil
-		}
+	configs, err := c.client.GetBootConfigurations(ctx)
+	if err != nil {
+		c.logger.Printf("Getting boot configurations: %v", err)
 	}
+	snap := newInventorySnapshot(nodes, configs)
+	snap.configsErr = err
+	return snap, nil
+}
 
-	return nil, withdrawn, fmt.Errorf("%w for identifier %s", errNodeNotFound, identifier.Value)
+// Invalidate drops every cached script and the node and configuration
+// snapshot, so the next boot script reads the store again. Call it after a
+// node or boot configuration is changed.
+func (c *BootScriptController) Invalidate() {
+	c.cache.Clear()
 }
 
 // findBootConfiguration finds the best matching configuration for a node
-func (c *BootScriptController) findBootConfiguration(ctx context.Context, node *apiv1.Node, profile string) (*apiv1.BootConfiguration, error) {
-	// Get all boot configurations
-	configs, err := c.client.GetBootConfigurations(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("getting boot configurations: %w", err)
-	}
-
+func (c *BootScriptController) findBootConfiguration(configs []apiv1.BootConfiguration, node *apiv1.Node, profile string) (*apiv1.BootConfiguration, error) {
 	if len(configs) == 0 {
 		return nil, fmt.Errorf("no boot configurations found")
 	}

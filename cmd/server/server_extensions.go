@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"net/http"
 	"os"
 	"time"
 
@@ -23,6 +24,9 @@ import (
 type bootRoutes struct {
 	handler   *boot.Handler
 	legacyAPI bool
+	// invalidate drops the boot script controller's cached scripts and
+	// node and configuration snapshot.
+	invalidate func()
 }
 
 // newBootRoutes builds the boot handler outside runServe's core startup flow and
@@ -36,6 +40,7 @@ func newBootRoutes(config Config, hsmClient *hsm.HSMClient, ctx context.Context)
 	logger := log.New(os.Stdout, "boot: ", log.LstdFlags)
 
 	var bootHandler *boot.Handler
+	var invalidate func()
 	buildInfo := boot.WithBuildInfo(boot.BuildInfo{
 		Version: serviceVersion,
 		Commit:  serviceCommit,
@@ -71,9 +76,12 @@ func newBootRoutes(config Config, hsmClient *hsm.HSMClient, ctx context.Context)
 		}
 
 		bootHandler = boot.NewHandlerWithController(*bootClient, flexController, logger, buildInfo)
+		invalidate = flexController.Invalidate
 	} else {
 		// Use standard controller with local storage.
-		bootHandler = boot.NewHandler(*bootClient, logger, buildInfo)
+		controller := bootscript.NewBootScriptController(*bootClient, logger)
+		bootHandler = boot.NewHandlerWithController(*bootClient, controller, logger, buildInfo)
+		invalidate = controller.Invalidate
 	}
 
 	// Only the legacy BSS-compatible API at /boot/v1/* depends on enable_legacy_api.
@@ -88,7 +96,23 @@ func newBootRoutes(config Config, hsmClient *hsm.HSMClient, ctx context.Context)
 		log.Println("Legacy BSS API disabled (set enable_legacy_api to true to enable /boot/v1/* endpoints)")
 	}
 
-	return &bootRoutes{handler: bootHandler, legacyAPI: config.EnableLegacyAPI}, nil
+	return &bootRoutes{handler: bootHandler, legacyAPI: config.EnableLegacyAPI, invalidate: invalidate}, nil
+}
+
+// invalidateOnWrite invalidates boot scripts after every write request, so a
+// node, boot configuration or boot parameters edit is served by the next boot
+// script rather than once cached copies expire. It is used on the protected
+// routes, where every API write is. A failed write invalidates too: it may
+// have changed part of what it was asked to, and a reload costs little.
+func (b *bootRoutes) invalidateOnWrite(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		next.ServeHTTP(w, r)
+		switch r.Method {
+		case http.MethodGet, http.MethodHead, http.MethodOptions:
+		default:
+			b.invalidate()
+		}
+	})
 }
 
 func (b *bootRoutes) registerPublic(r chi.Router) {
