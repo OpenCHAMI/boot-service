@@ -55,3 +55,30 @@ func TestAnAPIEditIsServedByTheNextBootScript(t *testing.T) {
 		t.Fatalf("the edited kernel was not served by the next script: %s", s)
 	}
 }
+
+// A node created through the API is found by a boot script requested right
+// after, even though a script for another node has just loaded the snapshot.
+func TestANodeCreatedThroughTheAPIIsFoundAtOnce(t *testing.T) {
+	router := newServerRouterForTest(t, false, "")
+
+	const first, second = "aa:bb:cc:dd:ee:01", "aa:bb:cc:dd:ee:02"
+	if r := requestForTest(router, http.MethodPost, "/bootparameters",
+		`{"macs":["`+first+`","`+second+`"],"kernel":"https://example.com/vmlinuz"}`, ""); r.Code != http.StatusCreated {
+		t.Fatalf("POST /bootparameters returned HTTP %d: %s", r.Code, r.Body)
+	}
+	if r := requestForTest(router, http.MethodPost, "/nodes",
+		`{"spec":{"xname":"x0c0s0b0n0","bootMac":"`+first+`"}}`, ""); r.Code != http.StatusCreated {
+		t.Fatalf("POST /nodes returned HTTP %d: %s", r.Code, r.Body)
+	}
+	if r := requestForTest(router, http.MethodGet, "/bootscript?mac="+first, "", ""); !strings.Contains(r.Body.String(), "https://example.com/vmlinuz") {
+		t.Fatalf("first node's script: %s", r.Body)
+	}
+
+	if r := requestForTest(router, http.MethodPost, "/nodes",
+		`{"spec":{"xname":"x0c0s1b0n0","bootMac":"`+second+`"}}`, ""); r.Code != http.StatusCreated {
+		t.Fatalf("POST /nodes returned HTTP %d: %s", r.Code, r.Body)
+	}
+	if r := requestForTest(router, http.MethodGet, "/bootscript?mac="+second, "", ""); !strings.Contains(r.Body.String(), "https://example.com/vmlinuz") {
+		t.Fatalf("a node created through the API was not found by the next boot script: %s", r.Body)
+	}
+}
