@@ -163,12 +163,17 @@ func (c *BootScriptController) parseNodeIdentifier(identifier string) NodeIdenti
 // live lookup after a miss does not bring one back.
 func (c *BootScriptController) resolveNode(snap *inventorySnapshot, identifier NodeIdentifier) (*apiv1.Node, map[string]struct{}, error) {
 	var nid int32
+	inRange := true
 	if identifier.Type == IdentifierNID {
-		v, _ := strconv.Atoi(identifier.Value)
-		nid = int32(v)
+		// NIDs are int32. Parse at that size so a larger number is not found
+		// rather than wrapped around onto another node's NID.
+		v, err := strconv.ParseInt(identifier.Value, 10, 32)
+		nid, inRange = int32(v), err == nil
 	}
-	if n, ok := snap.lookup(identifier, nid); ok {
-		return n, nil, nil
+	if inRange {
+		if n, ok := snap.lookup(identifier, nid); ok {
+			return n, nil, nil
+		}
 	}
 	return nil, snap.withdrawn, fmt.Errorf("%w for identifier %s", errNodeNotFound, identifier.Value)
 }
@@ -184,6 +189,11 @@ func (c *BootScriptController) inventory() *inventory {
 }
 
 // loadInventory lists every node and boot configuration once.
+//
+// A node is resolved even when the configurations cannot be listed: it then
+// gets the default network boot script, as it did before the snapshot, and
+// the snapshot is kept only as long as after a lookup miss, so the
+// configurations are tried again soon.
 func (c *BootScriptController) loadInventory(ctx context.Context) (*inventorySnapshot, error) {
 	nodes, err := c.client.GetNodes(ctx)
 	if err != nil {
@@ -191,9 +201,18 @@ func (c *BootScriptController) loadInventory(ctx context.Context) (*inventorySna
 	}
 	configs, err := c.client.GetBootConfigurations(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("getting boot configurations: %w", err)
+		c.logger.Printf("Getting boot configurations: %v", err)
 	}
-	return newInventorySnapshot(nodes, configs), nil
+	snap := newInventorySnapshot(nodes, configs)
+	snap.configsErr = err
+	return snap, nil
+}
+
+// Invalidate drops every cached script and the node and configuration
+// snapshot, so the next boot script reads the store again. Call it after a
+// node or boot configuration is changed.
+func (c *BootScriptController) Invalidate() {
+	c.cache.Clear()
 }
 
 // findBootConfiguration finds the best matching configuration for a node

@@ -16,7 +16,8 @@ import (
 
 // DefaultInventoryTTL bounds how stale the in-memory node and configuration
 // snapshot may be. Writes that go through the script cache's invalidation
-// (an HSM sync withdrawing a node, Clear) refresh it at once.
+// (an HSM sync, a node or boot configuration changed through the API, Clear)
+// refresh it at once.
 const DefaultInventoryTTL = 5 * time.Second
 
 // inventoryMissRefresh is how soon after a load a lookup miss may trigger
@@ -38,8 +39,11 @@ type inventorySnapshot struct {
 	byNID     map[int32]*apiv1.Node
 	withdrawn map[string]struct{}
 	configs   []apiv1.BootConfiguration
-	loaded    time.Time
-	epoch     uint64 // the script cache epoch it was loaded under
+	// configsErr is why configs could not be listed. A snapshot without them
+	// is kept no longer than one loaded after a lookup miss.
+	configsErr error
+	loaded     time.Time
+	epoch      uint64 // the script cache epoch it was loaded under
 }
 
 // inventory loads snapshots, one load at a time: requests that arrive while a
@@ -91,16 +95,21 @@ func newInventorySnapshot(nodes []apiv1.Node, configs []apiv1.BootConfiguration)
 // no older than inventoryMissRefresh when fresh is set.
 func (inv *inventory) get(ctx context.Context, epoch uint64, fresh bool) (*inventorySnapshot, error) {
 	maxAge := inv.ttl
+	missRefresh := inventoryMissRefresh
+	if inv.missRefresh > 0 {
+		missRefresh = inv.missRefresh
+	}
 	if fresh {
-		maxAge = inventoryMissRefresh
-		if inv.missRefresh > 0 {
-			maxAge = inv.missRefresh
-		}
+		maxAge = missRefresh
 	}
 	for {
 		inv.mu.Lock()
 		cur := inv.current
-		if cur != nil && cur.epoch == epoch && time.Since(cur.loaded) < maxAge {
+		age := maxAge
+		if cur != nil && cur.configsErr != nil {
+			age = min(age, missRefresh)
+		}
+		if cur != nil && cur.epoch == epoch && time.Since(cur.loaded) < age {
 			inv.mu.Unlock()
 			return cur, nil
 		}
