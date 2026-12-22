@@ -11,6 +11,14 @@ on:
 permissions: write-all # Necessary for the generate-build-provenance action with containers
 
 jobs:
+  qualify-boot:
+    name: Qualify boot delivery
+    permissions:
+      contents: read
+    uses: OpenCHAMI/integration-sandbox/.github/workflows/boot-scale-trends.yml@36c0da228ef83acd46f7260e7d0f7785da0e849c
+    with:
+      candidate_sha: ${{ github.sha }}
+      sandbox_revision: 36c0da228ef83acd46f7260e7d0f7785da0e849c
 
   config:
     runs-on: ubuntu-latest
@@ -28,6 +36,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
   build:
+    needs: qualify-boot
     uses: OpenCHAMI/github-actions/.github/workflows/build-publish-container-goreleaser.yml@v3.11
     secrets: inherit
     with:

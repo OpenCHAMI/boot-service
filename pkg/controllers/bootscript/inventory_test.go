@@ -119,6 +119,9 @@ func TestInvalidationReloadsTheSnapshot(t *testing.T) {
 	if s, _ := c.GenerateBootScript(context.Background(), testMAC(1), ""); !strings.Contains(s, "Node resolution failed") {
 		t.Fatalf("withdrawn node still boots: %q", s)
 	}
+	if s, _ := c.GenerateBootScript(t.Context(), testMAC(0), ""); !strings.Contains(s, "set kernel http://h/vmlinuz") {
+		t.Fatalf("active node did not boot from refreshed inventory: %q", s)
+	}
 	if loads.Load() != 2 {
 		t.Fatalf("loads %d, want 2", loads.Load())
 	}

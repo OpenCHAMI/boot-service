@@ -14,6 +14,13 @@ permissions:
   contents: read
 
 jobs:
+  boot-scale:
+    name: Boot delivery
+    uses: OpenCHAMI/integration-sandbox/.github/workflows/boot-scale.yml@f42c4c4f5c5f7e176b37af89a4d32f8c57cf39dc
+    with:
+      boot_revision: ${{ github.sha }}
+      sandbox_revision: f42c4c4f5c5f7e176b37af89a4d32f8c57cf39dc
+
   test:
     runs-on: ubuntu-latest
     steps:
